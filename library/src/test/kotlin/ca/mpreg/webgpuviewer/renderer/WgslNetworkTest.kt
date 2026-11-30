@@ -97,6 +97,22 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {}
         samplerFails("//!PARAM sharp\n//!TYPE bool\n//!DEFAULT true\n//!MAXIMUM 1\n$body")
     }
 
+    @Test
+    fun enumParam() {
+        val body = "override kernel: u32;\nfn resolve() {}\n"
+        val head = "//!PARAM kernel\n//!TYPE enum\n"
+        val param = WgslNetwork.samplerParams("$head//!OPTIONS box tent  lanczos\n//!DEFAULT tent\n$body").single()
+        assertEquals(listOf("box", "tent", "lanczos"), param.options)
+        assertEquals(1f, param.default)
+        assertEquals(2f, param.maximum)
+        assertEquals(2f, param.coerce(9f))
+        samplerFails("$head//!DEFAULT tent\n$body")
+        samplerFails("$head//!OPTIONS box tent\n//!DEFAULT 1\n$body")
+        samplerFails("$head//!OPTIONS box box\n//!DEFAULT box\n$body")
+        samplerFails("$head//!OPTIONS box 2x\n//!DEFAULT box\n$body")
+        samplerFails("//!PARAM k\n//!OPTIONS a b\n//!DEFAULT 0\noverride k: f32;\n")
+    }
+
     private fun samplerFails(src: String) {
         try {
             WgslNetwork.samplerParams(src)

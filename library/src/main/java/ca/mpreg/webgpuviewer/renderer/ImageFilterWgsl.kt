@@ -66,6 +66,9 @@ class ImageFilterWgsl(source: String, private val label: String = "Wgsl") : Imag
 
         /** 0 or 1; `//!DEFAULT true` or `false`. */
         Bool("bool", 0f, 1f),
+
+        /** An index into [Param.options], declared `u32`; `//!DEFAULT` names one. */
+        Enum("u32", 0f, 4294967040f),
     }
 
     /** Passes read it by declaring `override <name>`. */
@@ -79,6 +82,8 @@ class ImageFilterWgsl(source: String, private val label: String = "Wgsl") : Imag
         /** Null for none. */
         val maximum: Float?,
         val default: Float,
+        /** [ParamType.Enum]'s names, by value; empty for other types. */
+        val options: List<String> = emptyList(),
     ) {
         internal fun coerce(value: Float): Float {
             val clamped = value.coerceIn(minimum ?: type.lowest, maximum ?: type.highest)

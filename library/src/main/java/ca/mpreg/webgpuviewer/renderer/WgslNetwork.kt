@@ -189,6 +189,7 @@ internal class WgslNetwork(
         var default: String? = null
         var minimum: String? = null
         var maximum: String? = null
+        var options: String? = null
 
         /** False ends the block. Null [key]: not a directive. */
         fun accept(key: String?, value: String?): Boolean {
@@ -198,6 +199,7 @@ internal class WgslNetwork(
                 key == "DEFAULT" && default == null -> default = value
                 key == "MINIMUM" && minimum == null -> minimum = value
                 key == "MAXIMUM" && maximum == null -> maximum = value
+                key == "OPTIONS" && options == null -> options = value
                 else -> return false
             }
             return true
@@ -210,6 +212,7 @@ internal class WgslNetwork(
 
         /** Bounds a bad file. */
         private const val MAX_PARAMS = 64
+        private const val MAX_OPTIONS = 64
 
         /** Compatibility mode's `maxComputeInvocationsPerWorkgroup`, the lowest a device has. */
         private const val MAX_INVOCATIONS = 128
@@ -274,10 +277,21 @@ internal class WgslNetwork(
                 "int" -> ImageFilterWgsl.ParamType.Int
                 "uint" -> ImageFilterWgsl.ParamType.UInt
                 "bool" -> ImageFilterWgsl.ParamType.Bool
-                else -> bad("PARAM $name: TYPE ${draft.type}: float, int, uint or bool")
+                "enum" -> ImageFilterWgsl.ParamType.Enum
+                else -> bad("PARAM $name: TYPE ${draft.type}: float, int, uint, bool or enum")
             }
-            require(type != ImageFilterWgsl.ParamType.Bool || (draft.minimum == null && draft.maximum == null)) {
-                "PARAM $name: a bool has no MINIMUM or MAXIMUM"
+            val isEnum = type == ImageFilterWgsl.ParamType.Enum
+            val fixedRange = isEnum || type == ImageFilterWgsl.ParamType.Bool
+            require(!fixedRange || (draft.minimum == null && draft.maximum == null)) {
+                "PARAM $name: a ${draft.type} has no MINIMUM or MAXIMUM"
+            }
+            require(isEnum || draft.options == null) { "PARAM $name: OPTIONS is for an enum" }
+            val options = draft.options?.split(Regex("""\s+"""))?.filter { it.isNotEmpty() }.orEmpty()
+            if (isEnum) {
+                require(options.isNotEmpty()) { "PARAM $name: an enum needs //!OPTIONS" }
+                require(options.size <= MAX_OPTIONS) { "PARAM $name: more than $MAX_OPTIONS options" }
+                require(options.all { NAME.matches(it) }) { "PARAM $name: OPTIONS must be names" }
+                require(options.toSet().size == options.size) { "PARAM $name: an option twice" }
             }
             fun number(text: String): Float = when (type) {
                 ImageFilterWgsl.ParamType.Float -> text.toFloatOrNull()?.takeIf { it.isFinite() }
@@ -288,15 +302,17 @@ internal class WgslNetwork(
                     "false" -> 0f
                     else -> null
                 }
-            } ?: bad("PARAM $name: $text is not a ${type.wgsl}")
-            val min = draft.minimum?.let(::number) ?: if (type == ImageFilterWgsl.ParamType.UInt) 0f else null
-            val max = draft.maximum?.let(::number)
+                ImageFilterWgsl.ParamType.Enum -> options.indexOf(text).takeIf { it >= 0 }?.toFloat()
+            } ?: bad("PARAM $name: $text is not ${if (isEnum) "one of its OPTIONS" else "a ${type.wgsl}"}")
+            val min = draft.minimum?.let(::number)
+                ?: if (type == ImageFilterWgsl.ParamType.UInt || isEnum) 0f else null
+            val max = draft.maximum?.let(::number) ?: if (isEnum) options.size - 1f else null
             val default = draft.default ?: bad("PARAM $name: no //!DEFAULT")
             val value = number(default)
             require((min == null || value >= min) && (max == null || value <= max)) {
                 "PARAM $name: $default is not within ${min ?: "-inf"} to ${max ?: "inf"}"
             }
-            return ImageFilterWgsl.Param(name, draft.desc.orEmpty(), type, min, max, value)
+            return ImageFilterWgsl.Param(name, draft.desc.orEmpty(), type, min, max, value, options)
         }
 
         /**
