@@ -2836,6 +2836,7 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
         val k = geometry.k
         val ts = st.tileSize.toFloat()
         val tilesHalo = if (tilesFilters.runsAt(st.scale)) tilesFilters.halo(st.scale) else 0
+        val reach = tilesFilters.reach
 
         val images = ArrayList<FilteredImage>()
         var failed = false
@@ -2848,9 +2849,9 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
             val targetY = st.centerYOffset - ty * ts + si * image.offsetY
             val dstLeft = targetX - si * base.width / 2f
             val dstTop = targetY - si * base.height / 2f
-            // In image pixels: the tiles filters' halo and the resolve's 2-texel reach are level
-            // texels, k per pixel; +1 for where the tile starts.
-            val margin = (tilesHalo + 2f) / k + 1f
+            // In image pixels: the tiles filters' halo and the resolve's reach are level texels, k
+            // per pixel; +1 for where the tile starts.
+            val margin = (tilesHalo + reach.toFloat()) / k + 1f
             val rect = ImageRect(
                 -dstLeft / si - margin,
                 -dstTop / si - margin,
@@ -2864,7 +2865,7 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
             }
             val level = chain.level(image)!!
             // The page draw binds a 2x2 window of level tiles, so a tile's read must fit in one.
-            val reads = ts * k / si + 2 * tilesHalo + 2
+            val reads = ts * k / si + 2 * tilesHalo + reach
             if (reads > level.tilesize) {
                 failed = true
                 return@forEachImage

@@ -1,3 +1,5 @@
+//!REACH 0
+
 // Odd-symmetric as scRGB defines, so extended-sRGB negatives survive instead of being clamped.
 fn to_linear_exact(srgb: vec4<f32>) -> vec4<f32> {
     let c = abs(srgb.rgb);

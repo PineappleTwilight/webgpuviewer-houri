@@ -19,6 +19,8 @@ internal class WgslNetwork(
 
     enum class Kind { Sampled, Storage, Sampler }
 
+    class SamplerHeader(val params: List<ImageFilterWgsl.Param>, val reach: Int)
+
     class Binding(val index: Int, val kind: Kind)
 
     /** One pass: an mpv user shader header and its WGSL. */
@@ -210,6 +212,10 @@ internal class WgslNetwork(
         private const val MAX_HALO = 256
         private const val MAX_PASSES = 64
 
+        /** Texels past its footprint a [Sampler] reads without `//!REACH`: Catmull-Rom's. */
+        const val DEFAULT_REACH = 2
+        private const val MAX_REACH = 16
+
         /** Bounds a bad file. */
         private const val MAX_PARAMS = 64
         private const val MAX_OPTIONS = 64
@@ -316,11 +322,12 @@ internal class WgslNetwork(
         }
 
         /**
-         * A [Sampler]'s `//!PARAM`s, its only directives. Each must be declared as an `override`:
-         * WebGPU rejects a constant its module doesn't declare.
+         * A [Sampler]'s headers: `//!PARAM`s, each declared as an `override` (WebGPU rejects a
+         * constant its module doesn't declare), and at most one `//!REACH`.
          */
-        fun samplerParams(source: String): List<ImageFilterWgsl.Param> {
+        fun sampler(source: String): SamplerHeader {
             val drafts = LinkedHashMap<String, ParamDraft>()
+            var reach: Int? = null
             var open: ParamDraft? = null
             for (line in source.split(Regex("""\r\n|\r|\n"""))) {
                 val match = DIRECTIVE.matchEntire(line)
@@ -328,6 +335,12 @@ internal class WgslNetwork(
                 open = null
                 if (match == null) continue
                 val (key, value) = match.destructured
+                if (key == "REACH") {
+                    require(reach == null) { "//!REACH given twice" }
+                    reach = toIntOrNull(value)?.takeIf { it in 0..MAX_REACH }
+                        ?: bad("REACH $value: 0 to $MAX_REACH")
+                    continue
+                }
                 require(key == "PARAM") { "unknown //!$key" }
                 require(NAME.matches(value)) { "PARAM $value: not a name" }
                 require(value !in drafts) { "PARAM $value: declared twice" }
@@ -335,10 +348,11 @@ internal class WgslNetwork(
                 open = ParamDraft(value).also { drafts[value] = it }
             }
             val declared = OVERRIDE.findAll(COMMENT.replace(source, "")).map { it.groupValues[1] }.toSet()
-            return drafts.values.map {
+            val params = drafts.values.map {
                 require(it.name in declared) { "PARAM ${it.name}: no `override ${it.name}`" }
                 param(it)
             }
+            return SamplerHeader(params, reach ?: DEFAULT_REACH)
         }
 
         fun parse(source: String): WgslNetwork {

@@ -22,20 +22,26 @@ import kotlinx.coroutines.withContext
  * `//!PARAM` blocks, as an [ImageFilterWgsl]'s, declare its `override`s; [with] sets them.
  * Immutable: a viewer drops its tiles when given a different instance.
  *
+ * `//!REACH n` gives [reach], texels it reads past the footprint ([WgslNetwork.DEFAULT_REACH] if
+ * absent). Only a filter's output keeps that many past a tile.
+ *
  * [name] is for display.
  *
- * @throws IllegalArgumentException if a `//!PARAM` is malformed.
+ * @throws IllegalArgumentException if a `//!PARAM` or `//!REACH` is malformed.
  */
 class Sampler private constructor(
     val code: String,
     val name: String,
     val params: List<ImageFilterWgsl.Param>,
+    val reach: Int,
     private val values: FloatArray,
 ) {
-    constructor(code: String, name: String) : this(code, name, WgslNetwork.samplerParams(code))
+    constructor(code: String, name: String) : this(code, name, WgslNetwork.sampler(code))
 
-    private constructor(code: String, name: String, params: List<ImageFilterWgsl.Param>) :
-        this(code, name, params, FloatArray(params.size) { params[it].default })
+    private constructor(code: String, name: String, header: WgslNetwork.SamplerHeader) : this(
+        code, name, header.params, header.reach,
+        FloatArray(header.params.size) { header.params[it].default },
+    )
 
     /** Keys the pipelines built from it. */
     internal val key: String = code + values.joinToString("") { "\n//$it" }
@@ -63,7 +69,7 @@ class Sampler private constructor(
             val i = indexOf(param)
             next[i] = params[i].coerce(value)
         }
-        return if (next.contentEquals(values)) this else Sampler(code, name, params, next)
+        return if (next.contentEquals(values)) this else Sampler(code, name, params, reach, next)
     }
 
     /**

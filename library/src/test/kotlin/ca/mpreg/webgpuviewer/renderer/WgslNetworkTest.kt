@@ -65,9 +65,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {}
 
     @Test
     fun samplers() {
-        for (name in listOf("catmull_rom.wgsl", "box_downscale.wgsl")) {
+        for ((name, reach) in listOf("catmull_rom.wgsl" to 2, "box_downscale.wgsl" to 0)) {
             val code = res(name)
-            assertTrue(name, "fn resolve(src_start: vec2<f32>, scale: vec2<f32>, b: vec4<i32>)" in code && "//!" !in code)
+            assertTrue(name, "fn resolve(src_start: vec2<f32>, scale: vec2<f32>, b: vec4<i32>)" in code)
+            assertEquals(name, reach, WgslNetwork.sampler(code).reach)
             fails("a sampler is not a network", code)
         }
     }
@@ -75,12 +76,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {}
     @Test
     fun samplerParams() {
         val body = "override sharpness: f32;\nfn resolve() {}\n"
-        val params = WgslNetwork.samplerParams(
+        val params = WgslNetwork.sampler(
             "//!PARAM sharpness\n//!TYPE float\n//!DEFAULT 0.5\n//!MINIMUM 0\n//!MAXIMUM 1\n$body"
-        )
+        ).params
         assertEquals("sharpness", params.single().name)
         assertEquals(0.5f, params.single().default)
-        assertEquals(0, WgslNetwork.samplerParams(res("catmull_rom.wgsl")).size)
+        assertEquals(0, WgslNetwork.sampler(res("catmull_rom.wgsl")).params.size)
         samplerFails("//!PARAM sharpness\n//!DEFAULT 0.5\nfn resolve() {}\n")
         samplerFails("//!PARAM sharpness\n//!DEFAULT 0.5\n// override sharpness: f32;\n")
         samplerFails("//!PARAM sharpness\n$body")
@@ -90,7 +91,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {}
     @Test
     fun boolParam() {
         val body = "override sharp: bool;\nfn resolve() {}\n"
-        val param = WgslNetwork.samplerParams("//!PARAM sharp\n//!TYPE bool\n//!DEFAULT true\n$body").single()
+        val param = WgslNetwork.sampler("//!PARAM sharp\n//!TYPE bool\n//!DEFAULT true\n$body").params.single()
         assertEquals(ImageFilterWgsl.ParamType.Bool, param.type)
         assertEquals(1f, param.default)
         samplerFails("//!PARAM sharp\n//!TYPE bool\n//!DEFAULT 1\n$body")
@@ -101,7 +102,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {}
     fun enumParam() {
         val body = "override kernel: u32;\nfn resolve() {}\n"
         val head = "//!PARAM kernel\n//!TYPE enum\n"
-        val param = WgslNetwork.samplerParams("$head//!OPTIONS box tent  lanczos\n//!DEFAULT tent\n$body").single()
+        val param = WgslNetwork.sampler("$head//!OPTIONS box tent  lanczos\n//!DEFAULT tent\n$body").params.single()
         assertEquals(listOf("box", "tent", "lanczos"), param.options)
         assertEquals(1f, param.default)
         assertEquals(2f, param.maximum)
@@ -113,9 +114,21 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {}
         samplerFails("//!PARAM k\n//!OPTIONS a b\n//!DEFAULT 0\noverride k: f32;\n")
     }
 
+    @Test
+    fun reach() {
+        val body = "fn resolve() {}\n"
+        assertEquals(WgslNetwork.DEFAULT_REACH, WgslNetwork.sampler(body).reach)
+        assertEquals(3, WgslNetwork.sampler("//!REACH 3\n$body").reach)
+        assertEquals(0, WgslNetwork.sampler("//!PARAM k\n//!DEFAULT 1\n//!REACH 0\noverride k: f32;\n$body").reach)
+        samplerFails("//!REACH 3\n//!REACH 3\n$body")
+        samplerFails("//!REACH -1\n$body")
+        samplerFails("//!REACH 17\n$body")
+        samplerFails("//!REACH two\n$body")
+    }
+
     private fun samplerFails(src: String) {
         try {
-            WgslNetwork.samplerParams(src)
+            WgslNetwork.sampler(src)
             fail(src)
         } catch (_: IllegalArgumentException) {
         }

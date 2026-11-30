@@ -65,6 +65,9 @@ internal class TilesFilterChain(private val onChange: () -> Unit) {
 
     private val resolves = RenderPage.Filtered(upscaler, downscaler)
 
+    /** Texels past its footprint either sampler reads - see [Sampler.reach]. */
+    val reach: Int get() = maxOf(upscaler.reach, downscaler.reach)
+
     /** The current samplers' resolves - see [Sampler.code]. */
     fun filtered(): RenderPage.Filtered = resolves.apply {
         magnify = upscaler
@@ -127,11 +130,14 @@ internal class TilesFilterChain(private val onChange: () -> Unit) {
 
     /**
      * Source pixels the filters need around the tile: from the last back, each one's halo plus the
-     * later ones' need, in its own input pixels.
+     * later ones' need, in its own input pixels. The last one's output keeps [reach] texels past
+     * the tile for the sampler.
      */
     fun halo(pageScale: Float): Int {
-        var margin = 0
-        for (f in running(pageScale).asReversed()) {
+        val running = running(pageScale)
+        if (running.isEmpty()) return 0
+        var margin = reach
+        for (f in running.asReversed()) {
             margin = f.halo(pageScale) + ceil(margin / f.scale(pageScale)).toInt()
         }
         return margin
