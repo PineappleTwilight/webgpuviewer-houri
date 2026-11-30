@@ -63,23 +63,12 @@ internal class TilesFilterChain(private val onChange: () -> Unit) {
             onChange()
         }
 
-    // Re-derived only when a sampler is swapped, by identity: a sampler's code is fixed.
-    private var filteredCache: RenderPage.Filtered? = null
-    private var filteredUp: Sampler? = null
-    private var filteredDown: Sampler? = null
+    private val resolves = RenderPage.Filtered(upscaler, downscaler)
 
     /** The current samplers' resolves - see [Sampler.code]. */
-    fun filtered(): RenderPage.Filtered {
-        val up = upscaler
-        val down = downscaler
-        var pair = filteredCache
-        if (pair == null || up !== filteredUp || down !== filteredDown) {
-            pair = RenderPage.filtered(up.code, down.code)
-            filteredCache = pair
-            filteredUp = up
-            filteredDown = down
-        }
-        return pair
+    fun filtered(): RenderPage.Filtered = resolves.apply {
+        magnify = upscaler
+        minify = downscaler
     }
 
     /**
@@ -296,6 +285,7 @@ internal class TilesFilterChain(private val onChange: () -> Unit) {
         inputView = null
         prepared = null
         resize.cleanup()
+        resolves.release()
     }
 
     private companion object {

@@ -189,6 +189,19 @@ internal class WgslNetwork(
         var default: String? = null
         var minimum: String? = null
         var maximum: String? = null
+
+        /** False ends the block. Null [key]: not a directive. */
+        fun accept(key: String?, value: String?): Boolean {
+            when {
+                key == "DESC" && desc == null -> desc = value
+                key == "TYPE" && type == null -> type = value
+                key == "DEFAULT" && default == null -> default = value
+                key == "MINIMUM" && minimum == null -> minimum = value
+                key == "MAXIMUM" && maximum == null -> maximum = value
+                else -> return false
+            }
+            return true
+        }
     }
 
     companion object {
@@ -260,12 +273,21 @@ internal class WgslNetwork(
                 "float" -> ImageFilterWgsl.ParamType.Float
                 "int" -> ImageFilterWgsl.ParamType.Int
                 "uint" -> ImageFilterWgsl.ParamType.UInt
-                else -> bad("PARAM $name: TYPE ${draft.type}: float, int or uint")
+                "bool" -> ImageFilterWgsl.ParamType.Bool
+                else -> bad("PARAM $name: TYPE ${draft.type}: float, int, uint or bool")
+            }
+            require(type != ImageFilterWgsl.ParamType.Bool || (draft.minimum == null && draft.maximum == null)) {
+                "PARAM $name: a bool has no MINIMUM or MAXIMUM"
             }
             fun number(text: String): Float = when (type) {
                 ImageFilterWgsl.ParamType.Float -> text.toFloatOrNull()?.takeIf { it.isFinite() }
                 ImageFilterWgsl.ParamType.Int -> toIntOrNull(text)?.toFloat()
                 ImageFilterWgsl.ParamType.UInt -> toIntOrNull(text)?.takeIf { it >= 0 }?.toFloat()
+                ImageFilterWgsl.ParamType.Bool -> when (text) {
+                    "true" -> 1f
+                    "false" -> 0f
+                    else -> null
+                }
             } ?: bad("PARAM $name: $text is not a ${type.wgsl}")
             val min = draft.minimum?.let(::number) ?: if (type == ImageFilterWgsl.ParamType.UInt) 0f else null
             val max = draft.maximum?.let(::number)
@@ -275,6 +297,32 @@ internal class WgslNetwork(
                 "PARAM $name: $default is not within ${min ?: "-inf"} to ${max ?: "inf"}"
             }
             return ImageFilterWgsl.Param(name, draft.desc.orEmpty(), type, min, max, value)
+        }
+
+        /**
+         * A [Sampler]'s `//!PARAM`s, its only directives. Each must be declared as an `override`:
+         * WebGPU rejects a constant its module doesn't declare.
+         */
+        fun samplerParams(source: String): List<ImageFilterWgsl.Param> {
+            val drafts = LinkedHashMap<String, ParamDraft>()
+            var open: ParamDraft? = null
+            for (line in source.split(Regex("""\r\n|\r|\n"""))) {
+                val match = DIRECTIVE.matchEntire(line)
+                if (open?.accept(match?.groupValues?.get(1), match?.groupValues?.get(2)) == true) continue
+                open = null
+                if (match == null) continue
+                val (key, value) = match.destructured
+                require(key == "PARAM") { "unknown //!$key" }
+                require(NAME.matches(value)) { "PARAM $value: not a name" }
+                require(value !in drafts) { "PARAM $value: declared twice" }
+                require(drafts.size < MAX_PARAMS) { "more than $MAX_PARAMS params" }
+                open = ParamDraft(value).also { drafts[value] = it }
+            }
+            val declared = OVERRIDE.findAll(COMMENT.replace(source, "")).map { it.groupValues[1] }.toSet()
+            return drafts.values.map {
+                require(it.name in declared) { "PARAM ${it.name}: no `override ${it.name}`" }
+                param(it)
+            }
         }
 
         fun parse(source: String): WgslNetwork {
@@ -293,21 +341,12 @@ internal class WgslNetwork(
                 if (open != null) {
                     // Its block ends at the first line not its own, so a pass's //!DESC right
                     // after it would be taken as the param's.
-                    val key = match?.groupValues?.get(1)
-                    val value = match?.groupValues?.get(2)
-                    when {
-                        key == "DESC" && open.desc == null -> open.desc = value
-                        key == "TYPE" && open.type == null -> open.type = value
-                        key == "DEFAULT" && open.default == null -> open.default = value
-                        key == "MINIMUM" && open.minimum == null -> open.minimum = value
-                        key == "MAXIMUM" && open.maximum == null -> open.maximum = value
-                        else -> param = null
-                    }
-                    if (param != null) {
+                    if (open.accept(match?.groupValues?.get(1), match?.groupValues?.get(2))) {
                         // Kept, as comments, so the device's line numbers match the file's.
                         current?.code?.append(line)?.append('\n')
                         continue
                     }
+                    param = null
                 }
                 if (match == null) {
                     current?.let {

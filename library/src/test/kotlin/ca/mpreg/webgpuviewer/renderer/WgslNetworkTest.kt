@@ -73,6 +73,39 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {}
     }
 
     @Test
+    fun samplerParams() {
+        val body = "override sharpness: f32;\nfn resolve() {}\n"
+        val params = WgslNetwork.samplerParams(
+            "//!PARAM sharpness\n//!TYPE float\n//!DEFAULT 0.5\n//!MINIMUM 0\n//!MAXIMUM 1\n$body"
+        )
+        assertEquals("sharpness", params.single().name)
+        assertEquals(0.5f, params.single().default)
+        assertEquals(0, WgslNetwork.samplerParams(res("catmull_rom.wgsl")).size)
+        samplerFails("//!PARAM sharpness\n//!DEFAULT 0.5\nfn resolve() {}\n")
+        samplerFails("//!PARAM sharpness\n//!DEFAULT 0.5\n// override sharpness: f32;\n")
+        samplerFails("//!PARAM sharpness\n$body")
+        samplerFails("//!HOOK MAIN\n$body")
+    }
+
+    @Test
+    fun boolParam() {
+        val body = "override sharp: bool;\nfn resolve() {}\n"
+        val param = WgslNetwork.samplerParams("//!PARAM sharp\n//!TYPE bool\n//!DEFAULT true\n$body").single()
+        assertEquals(ImageFilterWgsl.ParamType.Bool, param.type)
+        assertEquals(1f, param.default)
+        samplerFails("//!PARAM sharp\n//!TYPE bool\n//!DEFAULT 1\n$body")
+        samplerFails("//!PARAM sharp\n//!TYPE bool\n//!DEFAULT true\n//!MAXIMUM 1\n$body")
+    }
+
+    private fun samplerFails(src: String) {
+        try {
+            WgslNetwork.samplerParams(src)
+            fail(src)
+        } catch (_: IllegalArgumentException) {
+        }
+    }
+
+    @Test
     fun optional() {
         val bare = WgslNetwork.parse(pass.replace("//!HOOK MAIN\n", "").replace("//!COMPUTE 8 8\n", "")).stages.single()
         assertEquals(8, bare.blockX)

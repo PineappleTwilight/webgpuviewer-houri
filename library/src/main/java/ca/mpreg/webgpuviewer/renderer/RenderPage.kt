@@ -9,6 +9,7 @@ import androidx.webgpu.GPUBindGroupEntry
 import androidx.webgpu.GPUBlendComponent
 import androidx.webgpu.GPUBlendState
 import androidx.webgpu.GPUColorTargetState
+import androidx.webgpu.GPUConstantEntry
 import androidx.webgpu.GPUDepthStencilState
 import androidx.webgpu.GPUFragmentState
 import androidx.webgpu.GPUPrimitiveState
@@ -131,33 +132,28 @@ object RenderPage {
         )
     }
 
-    /**
-     * The resolves in force for enlarging and shrinking draws; [render] picks once the mip level is
-     * known. One [Sampler] can fill both.
-     */
-    internal class Filtered(val magnify: Variant, val minify: Variant)
+    /** Pipelines for enlarging and shrinking draws, held until [release]. Render thread. */
+    internal class Filtered(var magnify: Sampler, var minify: Sampler) {
+        private val up = SamplerPipelines("resolve") { s, format -> buildResolve(s, format) }
+        private val down = SamplerPipelines("resolve") { s, format -> buildResolve(s, format) }
 
-    /**
-     * Pipelines for sampler resolves, built on first use and kept.
-     *
-     * Keyed by shader text, so two [Sampler.catmullRom]s, or one in both [Filtered] roles, share one.
-     * Reached only when [TileRenderer]'s samplers change, so hashing a few KB of source is off the hot
-     * path.
-     */
-    private val resolveVariants = HashMap<String, Variant>()
+        fun pipeline(shrinking: Boolean, format: Int): GPURenderPipeline =
+            if (shrinking) down.pipeline(minify, format) else up.pipeline(magnify, format)
 
-    private fun variant(code: String) = resolveVariants.getOrPut(code) {
-        Variant { format, _ -> buildPipeline(HEADER + VS_MAIN + code + RESOLVE_MAIN, format) }
+        fun release() {
+            up.release()
+            down.release()
+        }
     }
+
+    private fun buildResolve(sampler: Sampler, format: Int) = buildPipeline(
+        HEADER + VS_MAIN + sampler.code + RESOLVE_MAIN, format, constants = sampler.constants()
+    )
 
     /** Uncached, for [Sampler.validate]. Render thread. */
-    internal fun buildResolve(code: String) {
-        buildPipeline(HEADER + VS_MAIN + code + RESOLVE_MAIN, TextureFormat.RGBA8Unorm).close()
+    internal fun buildResolve(sampler: Sampler) {
+        buildResolve(sampler, TextureFormat.RGBA8Unorm).close()
     }
-
-    /** The resolves the samplers in force supply - see [Sampler.code]. */
-    internal fun filtered(magnify: String, minify: String) =
-        Filtered(variant(magnify), variant(minify))
 
     // As samplerVariant, but stencil-free - Transition's cache-seed pass has none, and doesn't
     // need one: it fills once, then tiles blit on top in later passes via ordinary blending.
@@ -187,7 +183,10 @@ object RenderPage {
     }
 
     private fun buildPipeline(
-        code: String, format: Int, depthStencil: GPUDepthStencilState? = null
+        code: String,
+        format: Int,
+        depthStencil: GPUDepthStencilState? = null,
+        constants: Array<GPUConstantEntry> = emptyArray(),
     ): GPURenderPipeline {
         val shaderModule = device.createShaderModule(
             GPUShaderModuleDescriptor(shaderSourceWGSL = GPUShaderSourceWGSL(code))
@@ -195,20 +194,23 @@ object RenderPage {
 
         // The pipeline keeps its own reference to the module.
         try {
-            return createPipeline(shaderModule, format, depthStencil)
+            return createPipeline(shaderModule, format, depthStencil, constants)
         } finally {
             shaderModule.close()
         }
     }
 
     private fun createPipeline(
-        shaderModule: GPUShaderModule, format: Int, depthStencil: GPUDepthStencilState?
+        shaderModule: GPUShaderModule,
+        format: Int,
+        depthStencil: GPUDepthStencilState?,
+        constants: Array<GPUConstantEntry>,
     ): GPURenderPipeline {
         return device.createRenderPipeline(
             GPURenderPipelineDescriptor(
                 vertex = GPUVertexState(shaderModule, entryPoint = "vs_main"),
                 fragment = GPUFragmentState(
-                    shaderModule, entryPoint = "fs_main", targets = arrayOf(
+                    shaderModule, entryPoint = "fs_main", constants = constants, targets = arrayOf(
                         GPUColorTargetState(
                             format = format, blend = GPUBlendState(
                                 color = GPUBlendComponent(
@@ -610,7 +612,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         // carrying both resolves needs registers for the union of them. Against
         // [Image.MipMapForDraw.scale], not the caller's - picking a mip level moves the scale the
         // draw resolves at, and moves it toward 1, the very boundary being tested.
-        draw(pass, dst, res, if (res.scale < 1f) filtered.minify else filtered.magnify)
+        draw(pass, dst, res, filtered.pipeline(res.scale < 1f, dst.format))
     }
 
     /** Picks one of the 4 tile pipelines - shared by [renderFast] and [ImagePage.ImageSingle.renderPage]. */
@@ -681,7 +683,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         pass: GPURenderPassEncoder,
         dst: GPUTexture,
         res: Image.MipMapForDraw,
-        variant: Variant,
+        pipeline: GPURenderPipeline,
     ) {
         val byteBuffer = quadBytes.get()
         byteBuffer.clear()
@@ -691,7 +693,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         byteBuffer.putFloat(0f).putFloat(0f).putFloat(0f)
         byteBuffer.flip()
 
-        val pipeline = variant.pipeline(dst.format)
         val entries = res.quad.tileViews.mapIndexed { i, view ->
             GPUBindGroupEntry(1 + i, textureView = view)
         }.toTypedArray()

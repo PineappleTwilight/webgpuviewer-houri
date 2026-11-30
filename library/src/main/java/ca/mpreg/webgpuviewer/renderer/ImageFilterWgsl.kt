@@ -63,6 +63,9 @@ class ImageFilterWgsl(source: String, private val label: String = "Wgsl") : Imag
         Float("f32", -kotlin.Float.MAX_VALUE, kotlin.Float.MAX_VALUE),
         Int("i32", -2147483648f, 2147483520f),
         UInt("u32", 0f, 4294967040f),
+
+        /** 0 or 1; `//!DEFAULT true` or `false`. */
+        Bool("bool", 0f, 1f),
     }
 
     /** Passes read it by declaring `override <name>`. */

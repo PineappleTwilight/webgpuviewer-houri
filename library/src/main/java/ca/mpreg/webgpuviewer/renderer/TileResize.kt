@@ -43,18 +43,17 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
  */
 internal class TileResize {
     companion object {
-        // Shared by every instance, so never closed.
-        private val pipelines = HashMap<String, FormatKeyed<GPURenderPipeline>>()
-
-        private fun pipeline(code: String, format: Int) = pipelines.getOrPut(code) {
-            FormatKeyed { Fullscreen.buildPipeline(HOST + code, it, "tile resize") }
-        }[format]
+        private fun build(sampler: Sampler, format: Int) = Fullscreen.buildPipeline(
+            HOST + sampler.code, format, "tile resize", sampler.constants()
+        )
 
         /** Uncached, for [Sampler.validate]. Render thread. */
-        fun buildResolve(code: String) {
-            Fullscreen.buildPipeline(HOST + code, TextureFormat.RGBA8Unorm, "tile resize").close()
+        fun buildResolve(sampler: Sampler) {
+            build(sampler, TextureFormat.RGBA8Unorm).close()
         }
     }
+
+    private val pipelines = SamplerPipelines("tile resize") { s, format -> build(s, format) }
 
     private var group: GPUBindGroup? = null
     private var groupSource: GPUTextureView? = null
@@ -79,7 +78,7 @@ internal class TileResize {
         bytes.putFloat(offsetX).putFloat(offsetY).putFloat(ratio).putFloat(0f)
         bytes.flip()
 
-        val pipeline = pipeline(sampler.code, format)
+        val pipeline = pipelines.pipeline(sampler, format)
         var bound = group
         if (bound == null || groupSource !== source || groupPipeline !== pipeline) {
             bound?.close()
@@ -103,13 +102,13 @@ internal class TileResize {
     /** Drop everything without freeing it, for a lost device's objects. */
     fun forget() {
         drop()
-        pipelines.values.forEach { byFormat -> byFormat.built.forEach { forgetGroupLayout(it) } }
-        pipelines.clear()
+        pipelines.release()
     }
 
     fun cleanup() {
         group?.close()
         drop()
+        pipelines.release()
     }
 
     private fun drop() {

@@ -797,7 +797,7 @@ internal class ImageFilterChain(private val onChange: () -> Unit) {
                 x,
                 y,
                 1f,
-                firstStep(),
+                firstStep,
                 Extend(h, h, h, h),
                 true,
             )
@@ -873,12 +873,8 @@ internal class ImageFilterChain(private val onChange: () -> Unit) {
         return FilterOutput(texture, texture.createView()).also { probeTarget = it }
     }
 
-    private var firstStepPair: RenderPage.Filtered? = null
-
     /** At 1:1 on the pixel grid, Catmull-Rom is a copy. */
-    private fun firstStep(): RenderPage.Filtered = firstStepPair
-        ?: RenderPage.filtered(Sampler.catmullRom().code, Sampler.box().code)
-            .also { firstStepPair = it }
+    private val firstStep = RenderPage.Filtered(Sampler.catmullRom(), Sampler.box())
 
     private val writeBytes = ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder())
 
@@ -922,6 +918,7 @@ internal class ImageFilterChain(private val onChange: () -> Unit) {
         blockSize = BLOCK_SIZE
         cap = Long.MAX_VALUE
         filters.forEach { it.cleanup() }
+        firstStep.release()
         inputView?.close()
         inputTexture?.destroyAndRelease()
         inputTexture = null

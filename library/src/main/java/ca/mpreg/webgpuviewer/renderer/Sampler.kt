@@ -1,6 +1,7 @@
 package ca.mpreg.webgpuviewer.renderer
 
 import androidx.webgpu.ErrorFilter
+import androidx.webgpu.GPUConstantEntry
 import kotlinx.coroutines.withContext
 
 /**
@@ -18,9 +19,53 @@ import kotlinx.coroutines.withContext
  * Any sampler handles any ratio, so either of [TileRenderer]'s two roles may take it. Networks that
  * change resolution are [ImageFilter]s instead.
  *
+ * `//!PARAM` blocks, as an [ImageFilterWgsl]'s, declare its `override`s; [with] sets them.
+ * Immutable: a viewer drops its tiles when given a different instance.
+ *
  * [name] is for display.
+ *
+ * @throws IllegalArgumentException if a `//!PARAM` is malformed.
  */
-class Sampler(val code: String, val name: String) {
+class Sampler private constructor(
+    val code: String,
+    val name: String,
+    val params: List<ImageFilterWgsl.Param>,
+    private val values: FloatArray,
+) {
+    constructor(code: String, name: String) : this(code, name, WgslNetwork.samplerParams(code))
+
+    private constructor(code: String, name: String, params: List<ImageFilterWgsl.Param>) :
+        this(code, name, params, FloatArray(params.size) { params[it].default })
+
+    /** Keys the pipelines built from it. */
+    internal val key: String = code + values.joinToString("") { "\n//$it" }
+
+    internal fun constants(): Array<GPUConstantEntry> =
+        Array(params.size) { GPUConstantEntry(params[it].name, values[it].toDouble()) }
+
+    private fun indexOf(name: String): Int =
+        params.indexOfFirst { it.name == name }.also {
+            require(it >= 0) { "${this.name}: no //!PARAM $name" }
+        }
+
+    operator fun get(name: String): Float = values[indexOf(name)]
+
+    /**
+     * A copy with [changes] in place of the current values, each clamped to its param's range; this
+     * one if none differ.
+     *
+     * @throws IllegalArgumentException if there is no such param, or a value is NaN.
+     */
+    fun with(changes: Map<String, Float>): Sampler {
+        val next = values.copyOf()
+        for ((param, value) in changes) {
+            require(!value.isNaN()) { "$name: $param is NaN" }
+            val i = indexOf(param)
+            next[i] = params[i].coerce(value)
+        }
+        return if (next.contentEquals(values)) this else Sampler(code, name, params, next)
+    }
+
     /**
      * Compiles [code] against both hosts, so a shader the device rejects fails here, not on first
      * use. Does nothing without WebGPU.
@@ -33,8 +78,8 @@ class Sampler(val code: String, val name: String) {
             val device = WebGpuRenderer.device
             device.pushErrorScope(ErrorFilter.Validation)
             val built = try {
-                RenderPage.buildResolve(code)
-                TileResize.buildResolve(code)
+                RenderPage.buildResolve(this@Sampler)
+                TileResize.buildResolve(this@Sampler)
                 null
             } catch (e: Exception) {
                 e.message ?: e.toString()

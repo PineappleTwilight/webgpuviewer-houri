@@ -3,6 +3,7 @@ package ca.mpreg.webgpuviewer.renderer
 import androidx.webgpu.GPUColor
 import androidx.webgpu.GPUColorTargetState
 import androidx.webgpu.GPUCommandEncoder
+import androidx.webgpu.GPUConstantEntry
 import androidx.webgpu.GPUFragmentState
 import androidx.webgpu.GPUPrimitiveState
 import androidx.webgpu.GPURenderPassColorAttachment
@@ -60,7 +61,12 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
      * Pipeline for [VERTEX] plus [code], writing [format]. No blend state: the triangle replaces
      * every pixel, and what these passes read already carries the alpha their destination needs.
      */
-    fun buildPipeline(code: String, format: Int, label: String): GPURenderPipeline {
+    fun buildPipeline(
+        code: String,
+        format: Int,
+        label: String,
+        constants: Array<GPUConstantEntry> = emptyArray(),
+    ): GPURenderPipeline {
         val device = WebGpuRenderer.device
         val module = device.createShaderModule(
             GPUShaderModuleDescriptor(shaderSourceWGSL = GPUShaderSourceWGSL(VERTEX + code))
@@ -72,7 +78,7 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
                     label = label,
                     vertex = GPUVertexState(module, entryPoint = "vs_main"),
                     fragment = GPUFragmentState(
-                        module, entryPoint = "fs_main",
+                        module, entryPoint = "fs_main", constants = constants,
                         targets = arrayOf(GPUColorTargetState(format = format))
                     ),
                     primitive = GPUPrimitiveState(topology = TriangleList),
