@@ -31,14 +31,15 @@
 // override below, within the pass, where it stays a comment of the WGSL:
 //   //!PARAM name      a value the app sets at run time (ImageFilterWgsl.set), at most 64
 //   //!DESC text
-//   //!TYPE type       float (the default), int or uint
-//   //!DEFAULT n       required
-//   //!MINIMUM n       what ImageFilterWgsl.set clamps to; unbounded without
-//   //!MAXIMUM n
+//   //!TYPE type       float (the default), int, uint, bool or enum
+//   //!DEFAULT value   required; for a bool, true or false; for an enum, one of its options
+//   //!MINIMUM n       what ImageFilterWgsl.set clamps to; unbounded without. Not for a bool or
+//   //!MAXIMUM n       an enum
+//   //!OPTIONS a b c   an enum's names, at most 64; its value is the index of the one set
 // Unlike mpv, a pass reads it by declaring a WGSL `override` of that name, of the matching type
-// f32, i32 or u32, without @id; any initializer is not used. A mismatched type fails the filter if
-// a value doesn't convert. A new value rebuilds the pipelines of the passes that declare it. Other
-// overrides are left alone.
+// f32, i32, u32, bool, or u32 for an enum, without @id; any initializer is not used. A mismatched
+// type fails the filter if a value doesn't convert. A new value rebuilds the pipelines of the
+// passes that declare it. Other overrides are left alone.
 //
 // Not in mpv:
 //   //!HALO expr       input pixels of surrounding page an output pixel reads, since a tile is not
