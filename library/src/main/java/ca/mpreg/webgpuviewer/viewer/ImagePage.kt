@@ -749,6 +749,34 @@ open class ImagePage {
             linear: Boolean = true,
             masked: Boolean = true
         ) {
+            // KMK --> Recover the parentless/sentinel geometry that otherwise presents blank frames.
+            if (width > 0 && height > 0 && (this.scale <= 0.02f || !this.scale.isFinite())) {
+                refitPage(dst, "scale=${this.scale}")
+            } else if (atHome && width > 0 && height > 0) {
+                val rect = image?.placement(dst, this.x, this.y, this.scale)
+                if (rect != null &&
+                    (!rect.all { it.isFinite() } || rect[2] <= 0f || rect[0] >= 1f || rect[3] <= 0f || rect[1] >= 1f)
+                ) {
+                    refitPage(dst, "home rect=${rect.joinToString()}")
+                }
+            }
+            val probeRect = image?.placement(dst, this.x, this.y, this.scale)?.joinToString()
+            RenderProbe.notePage(
+                "${width}x$height scale=$scale drawScale=${this.scale} x=$x y=$y " +
+                    "home=$homeScale trim=${trimWidth}x$trimHeight " +
+                    "mips=${image?.mipmaps?.size} fmt=${image?.mipmaps?.firstOrNull()?.format} " +
+                    "dst=${dst.width}x${dst.height} hq=$highQuality rect=$probeRect"
+            )
+            image?.mipmaps?.firstOrNull()?.let { mip ->
+                mip.textures.firstOrNull()?.let { texture ->
+                    RenderProbe.armTextureSample(
+                        texture,
+                        minOf(mip.tilesize, mip.width) / 2,
+                        minOf(mip.tilesize, mip.height) / 2,
+                    )
+                }
+            }
+            // KMK <--
             val variant = RenderPage.variantFor(linear, masked)
             if (!linear || !masked) {
                 drawPageBackground(pass, dst, scale, maskedBackground = masked)
@@ -761,6 +789,18 @@ open class ImagePage {
                 )
             }
         }
+
+        /** KMK --> Last-resort fit for a page that cannot land on the surface. */
+        private fun refitPage(dst: GPUTexture, why: String) {
+            val fit = minOf(dst.width.toFloat() / width, dst.height.toFloat() / height)
+            if (!fit.isFinite() || fit <= 0f) return
+            Log.e("ImagePage", "Refitting page ${width}x$height ($why) to $fit")
+            homeScale = fit
+            scale = fit
+            x = 0f
+            y = 0f
+        }
+        // KMK <--
 
         /**
          * Draw just this page's per-image background colour, skipping the image itself - for
@@ -882,7 +922,14 @@ open class ImagePage {
                         (this.y + y + WebGpuRenderer.offsetY) / imgScale - WebGpuRenderer.offsetY
                     val placeScale = this.scale * scale * imgScale
                     val rect = img.placement(dst, placeX, placeY, placeScale)
+                    // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+                    RenderProbe.noteImage(rect.joinToString())
+                    // KMK <--
                     action(img, rect, placeX, placeY, placeScale)
+                // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+                } else {
+                    RenderProbe.noteSkippedNoMips()
+                // KMK <--
                 }
             }
         }
@@ -1902,8 +1949,19 @@ open class ImagePage {
             return minOf(parentWidth / w, parentHeight / h).coerceAtLeast(0.01f)
         }
 
+    /** KMK --> Optional host policy: zoom may not exceed the page's computed home scale. */
+    @Volatile
+    var maxScaleAtHome = false
+    // KMK <--
+
     var maxScale = 0f
-        get() = if (field > 0) field else max(doubleTapScale * 2, 2f)
+        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+        get() = when {
+            maxScaleAtHome -> homeScale
+            field > 0 -> field
+            else -> max(doubleTapScale * 2, 2f)
+        }
+        // KMK <--
 
     var doubleTapScale: Float = 0f
         get() = if (field != 0f) field else max(minScale, homeScale) * 2

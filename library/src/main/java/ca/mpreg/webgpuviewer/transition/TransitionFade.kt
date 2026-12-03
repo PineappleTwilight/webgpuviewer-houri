@@ -34,7 +34,9 @@ object TransitionFade : Transition() {
         ByteBuffer.allocateDirect(48).order(ByteOrder.nativeOrder())
     }
 
-    private val blendSampler by lazy {
+    // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+    private val blendSampler = ca.mpreg.webgpuviewer.renderer.deviceCache {
+    // KMK <--
         WebGpuRenderer.device.createSampler()
     }
 
@@ -175,7 +177,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                     entries = arrayOf(
                         GPUBindGroupEntry(1, textureView = cachedView1),
                         GPUBindGroupEntry(2, textureView = cachedView2),
-                        GPUBindGroupEntry(3, sampler = blendSampler)
+                        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+                        GPUBindGroupEntry(3, sampler = blendSampler.get())
+                        // KMK <--
                     )
                 )
             )

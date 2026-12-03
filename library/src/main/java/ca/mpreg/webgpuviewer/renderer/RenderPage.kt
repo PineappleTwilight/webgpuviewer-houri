@@ -315,6 +315,22 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder())
     }
 
+    // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+    /**
+    // KMK <--
+     * KMK --> Build the fixed page pipelines at surface creation, so a loss between `prewarm
+     * begin` and `prewarm end` identifies pipeline creation rather than the first page draw.
+     * Dynamic sampler/LUT/transition/text/tile pipelines remain lazy and generation-aware.
+     */
+    internal fun prewarm(format: Int) {
+        samplerVariant.pipeline(format)
+        samplerVariantUnmasked.pipeline(format)
+        plainVariant.pipeline(format)
+        plainVariantMasked.pipeline(format)
+        maskedRectPipelines[format]
+    }
+    // KMK <--
+
     internal fun drawMaskedRect(
         pass: GPURenderPassEncoder,
         /** Format of [pass]'s colour attachment - see [Variant]. */

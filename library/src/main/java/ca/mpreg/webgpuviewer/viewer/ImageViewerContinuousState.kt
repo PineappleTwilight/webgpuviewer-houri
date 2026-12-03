@@ -140,12 +140,28 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
      * Only an [ImagePage.ImageSingle] fits the viewer's full width. A [ImagePage.Render] page is
      * reserved and drawn at its native size - see the matching pageScale in [renderSnapshot].
      */
+    /** KMK --> Optional centred content column; 0 keeps upstream's full-width behaviour. */
+    var forceColumnWidth: Int = 0
+        set(value) {
+            val clamped = value.coerceAtLeast(0)
+            if (field == clamped) return
+            field = clamped
+            currentPageHeight = null
+            invalidate()
+        }
+
+    private val contentWidth: Float
+        get() = forceColumnWidth.takeIf { it > 0 }?.toFloat() ?: width.toFloat()
+    // KMK <--
+
     fun getPageHeight(page: ImagePage): Float {
         if (page !is ImagePage.ImageSingle) return page.height.toFloat()
         val crop = cropOf(page)
         val pageWidth = crop?.width() ?: page.width
-        if (pageWidth <= 0 || width <= 0) return page.height.toFloat()
-        return (crop?.height() ?: page.height) * (width.toFloat() / pageWidth)
+        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+        if (pageWidth <= 0 || contentWidth <= 0f) return page.height.toFloat()
+        return (crop?.height() ?: page.height) * (contentWidth / pageWidth)
+        // KMK <--
     }
 
     /**
@@ -260,7 +276,12 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                     scrollYInternal = 0.0
                     break
                 }
-                if (!isRestoring) onPageChange?.runCatching { invoke(-1) }
+                // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+                if (!isRestoring) {
+                    onBeforePageChange?.runCatching { invoke(-1) }
+                    onPageChange?.runCatching { invoke(-1) }
+                }
+                // KMK <--
                 val newPage = getPage(0) ?: return
                 val newHeight = getPageSlotHeight(newPage)
                 anchorDocYInternal -= newHeight.toDouble()
@@ -286,7 +307,12 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                     scrollYInternal = pageHeight.toDouble()
                     break
                 }
-                if (!isRestoring) onPageChange?.runCatching { invoke(1) }
+                // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+                if (!isRestoring) {
+                    onBeforePageChange?.runCatching { invoke(1) }
+                    onPageChange?.runCatching { invoke(1) }
+                }
+                // KMK <--
                 anchorDocYInternal += pageHeight.toDouble()
                 val newPage = getPage(0) ?: return
                 currentPageHeight = getPageSlotHeight(newPage)
@@ -350,7 +376,12 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                 scrollYInternal = 0.0
                 return
             }
-            if (!isRestoring) onPageChange?.runCatching { invoke(-1) }
+            // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+            if (!isRestoring) {
+                onBeforePageChange?.runCatching { invoke(-1) }
+                onPageChange?.runCatching { invoke(-1) }
+            }
+            // KMK <--
             val newPage = getPage(0) ?: return
             val newHeight = getPageSlotHeight(newPage)
             anchorDocYInternal -= newHeight.toDouble()
@@ -604,6 +635,9 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
             tiles.ensureTiles(
                 page, width, height, s.cameraDocY, vp.docTop, vp.contentHeight, s.offsetX, s.scale,
                 vp.crop,
+                // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+                contentWidth,
+                // KMK <--
             )
         }.all { it }
     }
@@ -824,6 +858,11 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
         // (clearing this shared texture would blank the other pages), so something must clear it
         // first: the ImageSingle batch's pass, or Draw.clear when every page is a Render page.
         val hasImagePage = s.pages.any { it.page is ImagePage.ImageSingle }
+        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+        s.pages.firstOrNull { it.page.isDecoded }?.let { visible ->
+            onPageDrawn?.runCatching { invoke(visible.page) }
+        }
+        // KMK <--
 
         val dstW = texture.width.toFloat()
         val dstH = texture.height.toFloat()
@@ -842,7 +881,9 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
 
                     // A crop fills the width, and the page's own centre sits off the crop's.
                     val crop = vp.crop
-                    val pageScale = dstW / (crop?.width() ?: page.width)
+                    // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+                    val pageScale = contentWidth / (crop?.width() ?: page.width)
+                    // KMK <--
                     val shiftX = crop?.let { pageScale * (page.width / 2f - it.exactCenterX()) }
                         ?: 0f
                     val shiftY = crop?.let { pageScale * (page.height / 2f - it.exactCenterY()) }
@@ -861,6 +902,9 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                         s.scale,
                         s.suppressGeneration,
                         crop,
+                        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+                        contentWidth,
+                        // KMK <--
                     )
                     if (!covered) {
                         page.forEachImage { image, srcOffsetX, sideScale ->
@@ -916,9 +960,13 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                         page.drawFade(
                             pass,
                             texture.format,
-                            (anchorX - s.scale * dstW / 2f) / dstW,
+                            // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+                            (anchorX - s.scale * contentWidth / 2f) / dstW,
+                            // KMK <--
                             top / dstH,
-                            (anchorX + s.scale * dstW / 2f) / dstW,
+                            // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+                            (anchorX + s.scale * contentWidth / 2f) / dstW,
+                            // KMK <--
                             (top + s.scale * vp.contentHeight) / dstH
                         )
                     }

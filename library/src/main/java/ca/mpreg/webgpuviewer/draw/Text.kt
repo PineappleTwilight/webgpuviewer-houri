@@ -48,6 +48,9 @@ import ca.mpreg.webgpuviewer.draw.Font.Companion.invoke
 import ca.mpreg.webgpuviewer.renderer.FormatKeyed
 import ca.mpreg.webgpuviewer.renderer.WebGpuRenderer
 import ca.mpreg.webgpuviewer.renderer.destroyAndRelease
+// KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+import ca.mpreg.webgpuviewer.renderer.deviceCache
+// KMK <--
 import ca.mpreg.webgpuviewer.renderer.groupLayout
 import ca.mpreg.webgpuviewer.renderer.setTransientBindGroup
 import org.json.JSONObject
@@ -61,6 +64,10 @@ import kotlin.math.sqrt
 
 private val device get() = WebGpuRenderer.device
 
+/** KMK --> Never grow an atlas into a texture dimension the live device must reject. */
+private fun atlasGrowthCap(): Int = minOf(8192, WebGpuRenderer.maxTextureDimension2D)
+// KMK <--
+
 /**
  * A signed distance field font atlas - either a true multi-channel one, as produced by
  * msdf-atlas-gen's `-json` output alongside its atlas image
@@ -73,6 +80,9 @@ private val device get() = WebGpuRenderer.device
  */
 class Font private constructor(
     private var atlasTexture: GPUTexture,
+    // KMK --> CPU mirror retained so even a caller-held font can move to a replacement device.
+    private var atlasPixels: ByteArray,
+    // KMK <--
     internal var atlasWidth: Int,
     internal var atlasHeight: Int,
     // Only set for a forFamily(...) font: lets ensureGlyph() rasterize+upload a missing glyph on
@@ -123,6 +133,38 @@ class Font private constructor(
     internal var atlasView: GPUTextureView = atlasTexture.createView()
         private set
 
+    // KMK --> The texture/view generation is independent of the family cache: public callers may
+    // retain a Font directly. Rebuild from the CPU mirror on first use after recovery and abandon
+    // the retired handles without calling into them.
+    private var atlasGeneration = WebGpuRenderer.deviceGeneration
+
+    @Synchronized
+    internal fun ensureCurrentDevice() {
+        val generation = WebGpuRenderer.deviceGeneration
+        if (atlasGeneration == generation) return
+        val texture = device.createTexture(
+            GPUTextureDescriptor(
+                size = GPUExtent3D(atlasWidth, atlasHeight),
+                format = TextureFormat.RGBA8Unorm,
+                usage = TextureUsage.TextureBinding or TextureUsage.CopyDst,
+            )
+        )
+        device.queue.writeTexture(
+            dataLayout = GPUTexelCopyBufferLayout(
+                offset = 0L,
+                bytesPerRow = atlasWidth * 4,
+                rowsPerImage = atlasHeight,
+            ),
+            data = atlasPixels.toDirectBuffer(),
+            destination = GPUTexelCopyTextureInfo(texture = texture),
+            writeSize = GPUExtent3D(atlasWidth, atlasHeight),
+        )
+        atlasTexture = texture
+        atlasView = texture.createView()
+        atlasGeneration = generation
+    }
+    // KMK <--
+
     /**
      * [codepoint]'s glyph, rasterizing and uploading it first if this is a [forFamily] font that
      * doesn't have it yet. Null (permanently, for an [invoke] font) only if [codepoint] has no
@@ -130,6 +172,9 @@ class Font private constructor(
      */
     @Synchronized
     internal fun ensureGlyph(codepoint: Int): Glyph? {
+        // KMK --> Layout can run before any bind group is built; never let it upload to a retired atlas.
+        ensureCurrentDevice()
+        // KMK <--
         glyphs[codepoint]?.let { return it }
         val rasterizer = rasterizer ?: return null
         val glyph = addGlyph(
@@ -142,6 +187,11 @@ class Font private constructor(
 
     private fun addGlyph(r: Rasterizer, raster: GlyphRaster): Glyph {
         if (!raster.hasQuad) return Glyph(advance = raster.advanceEm)
+        // KMK --> An oversized raster, or one that cannot fit after capped growth, advances like
+        // a space instead of failing every later glyph with a device-side texture rejection.
+        val cap = atlasGrowthCap()
+        if (raster.width > cap || raster.height > cap) return Glyph(advance = raster.advanceEm)
+        // KMK <--
 
         if (r.shelfX + raster.width > atlasWidth) {
             r.shelfY += r.shelfHeight
@@ -153,6 +203,11 @@ class Font private constructor(
         if (neededWidth > atlasWidth || neededHeight > atlasHeight) {
             growAtlas(r, neededWidth, max(neededHeight, atlasHeight * 2))
         }
+        // KMK --> Capped growth may still leave no room for this glyph.
+        if (r.shelfX + raster.width > atlasWidth || r.shelfY + raster.height > atlasHeight) {
+            return Glyph(advance = raster.advanceEm)
+        }
+        // KMK <--
 
         val originX = r.shelfX
         val originY = r.shelfY
@@ -186,28 +241,47 @@ class Font private constructor(
         )
     }
 
-    /** Grows the atlas to at least [newWidth] x [newHeight] - existing glyphs keep their pixel offsets, so nothing about them needs recomputing. */
+    // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+    /** Grows within the device cap; [addGlyph] rechecks fit when the cap leaves no room. */
+    // KMK <--
     private fun growAtlas(r: Rasterizer, newWidth: Int, newHeight: Int) {
-        val newPixels = ByteArray(newWidth * newHeight * 4)
+        // KMK --> Clamp both dimensions before allocating either the GPU texture or CPU mirror.
+        val cap = atlasGrowthCap()
+        val width = minOf(newWidth, cap)
+        val height = minOf(newHeight, cap)
+        if (width == atlasWidth && height == atlasHeight) return
+        // KMK <--
+        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+        val newPixels = ByteArray(width * height * 4)
+        // KMK <--
         for (row in 0 until atlasHeight) {
             System.arraycopy(
                 r.pixels,
                 row * atlasWidth * 4,
                 newPixels,
-                row * newWidth * 4,
+                // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+                row * width * 4,
+                // KMK <--
                 atlasWidth * 4
             )
         }
         r.pixels = newPixels
-        atlasWidth = newWidth
-        atlasHeight = newHeight
+        // KMK --> Keep the recovery mirror in sync with the rasterizer's growable mirror.
+        atlasPixels = newPixels
+        // KMK <--
+        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+        atlasWidth = width
+        atlasHeight = height
+        // KMK <--
 
         // Closed, not destroyed: this frame may have recorded it.
         atlasView.close()
         atlasTexture.close()
         atlasTexture = device.createTexture(
             GPUTextureDescriptor(
-                size = GPUExtent3D(newWidth, newHeight),
+                // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+                size = GPUExtent3D(width, height),
+                // KMK <--
                 format = TextureFormat.RGBA8Unorm,
                 usage = TextureUsage.TextureBinding or TextureUsage.CopyDst,
             )
@@ -215,12 +289,16 @@ class Font private constructor(
         device.queue.writeTexture(
             dataLayout = GPUTexelCopyBufferLayout(
                 offset = 0L,
-                bytesPerRow = newWidth * 4,
-                rowsPerImage = newHeight
+                // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+                bytesPerRow = width * 4,
+                rowsPerImage = height
+                // KMK <--
             ),
             data = r.pixels.toDirectBuffer(),
             destination = GPUTexelCopyTextureInfo(texture = atlasTexture),
-            writeSize = GPUExtent3D(newWidth, newHeight),
+            // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+            writeSize = GPUExtent3D(width, height),
+            // KMK <--
         )
         atlasView = atlasTexture.createView()
     }
@@ -229,6 +307,9 @@ class Font private constructor(
         kerningPairs[(first.toLong() shl 32) or (second.toLong() and 0xFFFFFFFFL)] ?: 0f
 
     fun destroy() {
+        // KMK --> A font retired by a device rebuild is abandoned, never torn down through Dawn.
+        if (atlasGeneration != WebGpuRenderer.deviceGeneration || WebGpuRenderer.deviceLost) return
+        // KMK <--
         atlasView.close()
         atlasTexture.destroyAndRelease()
     }
@@ -244,6 +325,10 @@ class Font private constructor(
 
         /** Loads a font from an msdf-atlas-gen [json] layout and raw RGBA8 [pixels]. */
         operator fun invoke(pixels: ByteBuffer, width: Int, height: Int, json: String): Font {
+            // KMK --> Keep an independent CPU mirror without consuming the caller's buffer position.
+            val atlasPixels = ByteArray(width * height * 4)
+            pixels.duplicate().apply { rewind() }.get(atlasPixels)
+            // KMK <--
             val root = JSONObject(json)
             val atlas = root.getJSONObject("atlas")
             val metrics = root.optJSONObject("metrics")
@@ -328,6 +413,9 @@ class Font private constructor(
 
             return Font(
                 atlasTexture = texture,
+                // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+                atlasPixels = atlasPixels,
+                // KMK <--
                 atlasWidth = width,
                 atlasHeight = height,
                 rasterizer = null,
@@ -352,6 +440,18 @@ class Font private constructor(
         // same (family, weight, style). Never evicted: a font tends to get reused for a whole
         // app's lifetime, so the memory is worth not stalling on a rebuild.
         private val familyCache = HashMap<FamilyKey, Font>()
+
+        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+        /**
+        // KMK <--
+         * KMK --> Cached family fonts own atlas textures/views from one device. Abandon them on a
+         * rebuild without native teardown: the old device is already retired, and its objects must
+         * be dropped rather than destroyed. The next family lookup rasterises a fresh atlas.
+         */
+        internal fun clearCacheForDeviceRebuild() {
+            synchronized(familyCache) { familyCache.clear() }
+        }
+        // KMK <--
 
         // Baked once, independent of any draw size - an msdf atlas stays crisp scaled well past
         // this in either direction (see TEXT_SHADER's screen_px_range), so there's no reason to
@@ -450,6 +550,9 @@ class Font private constructor(
 
             return Font(
                 atlasTexture = texture,
+                // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+                atlasPixels = atlas.pixels,
+                // KMK <--
                 atlasWidth = atlas.width,
                 atlasHeight = atlas.height,
                 rasterizer = rasterizer,
@@ -738,7 +841,9 @@ private val pipelines = FormatKeyed { format ->
 
 // Linear filtering is safe (and standard) for an msdf atlas: bilinearly interpolating the
 // encoded channel triplet still yields a locally-valid signed distance approximation.
-private val sampler by lazy {
+// KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+private val sampler = deviceCache {
+// KMK <--
     device.createSampler(
         GPUSamplerDescriptor(magFilter = FilterMode.Linear, minFilter = FilterMode.Linear)
     )
@@ -1136,7 +1241,9 @@ private fun drawGlyphBatch(
             GPUBindGroupDescriptor(
                 layout = pipeline.groupLayout(), entries = arrayOf(
                     GPUBindGroupEntry(1, textureView = atlasView),
-                    GPUBindGroupEntry(2, sampler = sampler),
+                    // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+                    GPUBindGroupEntry(2, sampler = sampler.get()),
+                    // KMK <--
                 )
             )
         )

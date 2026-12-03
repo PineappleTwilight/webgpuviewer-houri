@@ -49,9 +49,58 @@ import java.util.concurrent.atomic.AtomicBoolean
 open class ImageViewerState(var isVertical: Boolean = false, var isReversed: Boolean = false) {
     val renderer = WebGpuRenderer()
 
-    internal val tiles = TileRenderer { invalidate() }.also {
+    // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+    @Volatile
+    internal var tiles = newTileRenderer()
+        private set
+    // KMK <--
+
+    // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+    private fun newTileRenderer() = TileRenderer { invalidate() }.also {
+        it.enabled = WebGpuRenderer.tileCacheUsable
+    // KMK <--
         it.onImageLutChanged = { Transition.releasePagesOf(this) }
     }
+
+    // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+    /**
+    // KMK <--
+     * KMK --> A TileRenderer belongs to one device generation. Abandon the old object without
+     * closing dead handles, then carry only host policy and immutable shader/LUT objects forward.
+     */
+    @Synchronized
+    private fun replaceTilesAfterDeviceLoss() {
+        val previous = tiles
+        val enabled = previous.enabled
+        val cacheScreens = previous.cacheScreens
+        val cacheBytes = previous.cacheByteBudget
+        val upscaler = previous.upscaler
+        val downscaler = previous.downscaler
+        val imageFilters = previous.imageFilters
+        val tileFilters = previous.tileFilters
+        val imageLut = previous.imageLut.lut
+        previous.abandonDeviceState()
+        tiles = newTileRenderer().also { replacement ->
+            replacement.cacheScreens = cacheScreens
+            replacement.cacheByteBudget = cacheBytes
+            replacement.upscaler = upscaler
+            replacement.downscaler = downscaler
+            replacement.imageFilters = imageFilters
+            replacement.tileFilters = tileFilters
+            replacement.imageLut.lut = imageLut
+            replacement.enabled = enabled && WebGpuRenderer.tileCacheUsable
+        }
+        invalidate()
+    }
+
+    private val deviceRebuildListener = WebGpuRenderer.Companion.DeviceRebuildListener {
+        replaceTilesAfterDeviceLoss()
+    }
+
+    private val deviceLostListener = WebGpuRenderer.Companion.DeviceLostListener { _, _ ->
+        post { replaceTilesAfterDeviceLoss() }
+    }
+    // KMK <--
 
     /**
      * Filters over whole images, output kept as a level of each image for the tiles to read - see
@@ -221,7 +270,11 @@ open class ImageViewerState(var isVertical: Boolean = false, var isReversed: Boo
             field = v
 
             if (pageDelta != 0) {
-                onPageChange?.runCatching { invoke(if (isReversed) -pageDelta else pageDelta) }
+                // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+                val delta = if (isReversed) -pageDelta else pageDelta
+                onBeforePageChange?.runCatching { invoke(delta) }
+                onPageChange?.runCatching { invoke(delta) }
+                // KMK <--
                 onReachChanged?.invoke()
             }
 
@@ -278,7 +331,16 @@ open class ImageViewerState(var isVertical: Boolean = false, var isReversed: Boo
     /** Once per outage, on the render dispatcher - see [FrameResult.Unavailable]. */
     var onRenderUnavailable: ((String?) -> Unit)? = null
 
+    /** KMK --> Observation only: a decoded page reached the encoded render walk. */
+    var onPageDrawn: ((ImagePage) -> Unit)? = null
+    // KMK <--
+
     var onPageChange: ((Int) -> Unit)? = null
+
+    /** KMK --> Last chance to commit outgoing-page work before the host changes its page. */
+    var onBeforePageChange: ((Int) -> Unit)? = null
+    // KMK <--
+
     var onTap: ((Offset) -> Unit)? = null
 
     /** A page's own content took the last touch down, as a button: not a tap for [onTap]. */
@@ -333,6 +395,12 @@ open class ImageViewerState(var isVertical: Boolean = false, var isReversed: Boo
         reshow = true
         this.scope = scope
         Hdr.requestFrame = invalidateCallback
+        // KMK --> Keep device-bound viewer state behind the renderer's rebuild boundary.
+        WebGpuRenderer.removeDeviceRebuildListener(deviceRebuildListener)
+        WebGpuRenderer.removeDeviceLostListener(deviceLostListener)
+        WebGpuRenderer.addDeviceRebuildListener(deviceRebuildListener)
+        WebGpuRenderer.addDeviceLostListener(deviceLostListener)
+        // KMK <--
 
         // On [dispatcher] and drained under the lock, as [post] itself would have run them.
         scope.launch(dispatcher) {
@@ -606,12 +674,22 @@ open class ImageViewerState(var isVertical: Boolean = false, var isReversed: Boo
                 ),
                 // Fresh each frame: the tile blit marks what it covered so masked draws skip
                 // re-shading it. Discarded afterward - nothing reads it across frames.
-                depthStencilAttachment = GPURenderPassDepthStencilAttachment(
-                    view = tiles.stencilViewFor(texture),
-                    stencilLoadOp = LoadOp.Clear,
-                    stencilStoreOp = StoreOp.Discard,
-                    stencilClearValue = 0,
-                )
+                // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+                depthStencilAttachment = if (tiles.enabled) {
+                    GPURenderPassDepthStencilAttachment(
+                        view = tiles.stencilViewFor(texture),
+                        stencilLoadOp = LoadOp.Clear,
+                        stencilStoreOp = StoreOp.Discard,
+                        stencilClearValue = 0,
+                    )
+                } else {
+                // KMK <--
+                    // KMK --> No tile blit consumes stencil on the fast-only path.
+                    null
+                    // KMK <--
+                // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+                }
+                // KMK <--
             )
         )
         try {
@@ -640,12 +718,17 @@ open class ImageViewerState(var isVertical: Boolean = false, var isReversed: Boo
         }
 
         val covered = page.drawLive(encoder, texture, tiles)
+        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+        if (page.isDecoded) onPageDrawn?.runCatching { invoke(page) }
+        // KMK <--
 
         // Once the current page's tiles settle, prewarm the next page's, so a transition into it
         // starts mostly sharp. Gated on atHome: the tile cache is keyed by (x, y, scale).
         if (covered && page is ImagePage.ImageSingle && page.atHome) {
             val next = s.nextPage as? ImagePage.ImageSingle
-            if (next != null && next.highQuality && next.atHome) {
+            // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+            if (next != null && next.highQuality && next.atHome && tiles.enabled) {
+            // KMK <--
                 tiles.prewarm(next, texture)
             }
         }
@@ -665,12 +748,50 @@ open class ImageViewerState(var isVertical: Boolean = false, var isReversed: Boo
         }
     }
 
+    /** KMK --> Recreate the device; the rebuild listener replaces all tile state first. */
+    suspend fun recoverFromDeviceLoss(): Boolean {
+        if (!renderer.recoverFromDeviceLoss()) return false
+        invalidate()
+        return true
+    }
+
+    /** Shed tile/filter GPU memory on the render dispatcher, then redraw lazily. */
+    fun onLowMemory() {
+        post {
+            tiles.onLowMemory()
+            filters.onLowMemory()
+            invalidate()
+        }
+    }
+
+    fun setCacheByteBudget(bytes: Long) {
+        tiles.cacheByteBudget = bytes
+    }
+
+    fun restoreMemoryBudget() {
+        post {
+            tiles.restoreMemoryBudget()
+            invalidate()
+        }
+    }
+    // KMK <--
+
+    // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+    fun onSurfaceDestroyed() {
+        renderer.detachSurface()
+    }
+    // KMK <--
+
     fun cleanup() {
         animationJob?.cancel()
         onScreenPages = emptyList()
         // Held by an object that outlives this state, so it has to be dropped by hand - but only
         // if it is still ours: a replacement viewer inits before the one it replaces cleans up.
         if (Hdr.requestFrame === invalidateCallback) Hdr.requestFrame = null
+        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+        WebGpuRenderer.removeDeviceRebuildListener(deviceRebuildListener)
+        WebGpuRenderer.removeDeviceLostListener(deviceLostListener)
+        // KMK <--
         Transition.releasePagesOf(this)
         tiles.cleanup()
         renderer.cleanup()

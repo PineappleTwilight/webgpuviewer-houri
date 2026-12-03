@@ -46,7 +46,9 @@ object TransitionFlipLeft : Transition() {
         ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder())
     }
 
-    private val foldSampler by lazy {
+    // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+    private val foldSampler = ca.mpreg.webgpuviewer.renderer.deviceCache {
+    // KMK <--
         device.createSampler(
             GPUSamplerDescriptor(
                 magFilter = FilterMode.Linear,
@@ -243,7 +245,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                 GPUBindGroupDescriptor(
                     layout = pipeline.groupLayout(), entries = arrayOf(
                         GPUBindGroupEntry(1, textureView = cachedView),
-                        GPUBindGroupEntry(2, sampler = foldSampler),
+                        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+                        GPUBindGroupEntry(2, sampler = foldSampler.get()),
+                        // KMK <--
                     )
                 )
             )

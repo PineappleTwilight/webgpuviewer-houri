@@ -46,7 +46,9 @@ object TransitionCube : Transition() {
         ByteBuffer.allocateDirect(64).order(ByteOrder.nativeOrder())
     }
 
-    private val faceSampler by lazy {
+    // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+    private val faceSampler = ca.mpreg.webgpuviewer.renderer.deviceCache {
+    // KMK <--
         device.createSampler(
             GPUSamplerDescriptor(
                 magFilter = FilterMode.Linear,
@@ -349,7 +351,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                 GPUBindGroupDescriptor(
                     layout = pipeline.groupLayout(), entries = arrayOf(
                         GPUBindGroupEntry(1, textureView = cachedView),
-                        GPUBindGroupEntry(2, sampler = faceSampler),
+                        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+                        GPUBindGroupEntry(2, sampler = faceSampler.get()),
+                        // KMK <--
                     )
                 )
             )

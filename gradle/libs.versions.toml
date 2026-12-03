@@ -1,5 +1,7 @@
 [versions]
-agp = "9.4.1"
+# KMK --> Match the superproject AGP; Gradle rejects mixed versions in a composite build.
+agp = "9.3.2"
+# KMK <--
 animationCore = "1.12.1"
 core = "1.19.1"
 kotlin = "2.4.20"

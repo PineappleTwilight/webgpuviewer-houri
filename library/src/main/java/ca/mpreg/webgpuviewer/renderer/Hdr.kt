@@ -180,7 +180,9 @@ object Hdr {
         displayRef = display?.let { WeakReference(it) }
         liveHeadroomRatio = display?.let { readLiveHeadroom(it) }
 
-        hdrSdrRatioListener = if (display != null) {
+        // KMK --> Registration is legal only while the display advertises HDR/SDR ratio changes.
+        // SDR-only panels answer IllegalStateException, which is not a stack-trace-worthy fault.
+        hdrSdrRatioListener = if (display != null && available) {
             val listener = Consumer<Display> { d ->
                 liveHeadroomRatio = readLiveHeadroom(d)
                 markPresentationDirty()
@@ -188,6 +190,9 @@ object Hdr {
             try {
                 display.registerHdrSdrRatioChangedListener({ it.run() }, listener)
                 listener
+            } catch (e: IllegalStateException) {
+                Log.i(TAG, "HDR/SDR ratio became unavailable before the listener registered")
+                null
             } catch (e: Exception) {
                 Log.w(
                     TAG,
@@ -199,6 +204,7 @@ object Hdr {
         } else {
             null
         }
+        // KMK <--
 
         Log.i(TAG, "Display HDR: supported=$displaySupported peak=$displayPeakRatio")
         publishIfResolved()
@@ -220,24 +226,73 @@ object Hdr {
      */
     suspend fun awaitSupportedByDevice(): Boolean {
         if (surfaceSupported != null && displaySupported != null) return supportedByDevice
-        return withTimeoutOrNull(RESOLVE_TIMEOUT_MS) { resolved.await() } ?: run {
+        // KMK --> A completed deferred belongs to the previous backend after a recovery reset.
+        // Wait for it if necessary, then answer from the live surface state rather than its value.
+        if (withTimeoutOrNull(RESOLVE_TIMEOUT_MS) { resolved.await() } == null) {
             Log.w(TAG, "No surface after ${RESOLVE_TIMEOUT_MS}ms - decoding as SDR")
-            false
+            return false
         }
+        return supportedByDevice
+        // KMK <--
     }
+
+    // KMK --> Surface-advertised formats belong to one device/instance/backend. Configure SDR
+    // from that list (some Vulkan WSI implementations advertise BGRA but not RGBA), and never
+    // assume an HDR float swapchain survives a device or backend rebuild.
+    @Volatile
+    private var surfaceFormatList: IntArray = IntArray(0)
+
+    @Volatile
+    private var sdrFrameFormat: Int = TextureFormat.RGBA8Unorm
+
+    internal fun surfaceSupports(format: Int): Boolean {
+        val formats = surfaceFormatList
+        return formats.isEmpty() || formats.contains(format)
+    }
+
+    internal fun surfaceSummary(): String =
+        "sdr=$sdrFrameFormat hdr=$surfaceSupported formats=[${surfaceFormatList.joinToString(",")}]"
+
+    /** Drop only capability answers; content/display ownership is unaffected by a device rebuild. */
+    internal fun resetSurfaceSupportForBackendChange() {
+        surfaceSupported = null
+        surfaceFormatList = IntArray(0)
+        sdrFrameFormat = TextureFormat.RGBA8Unorm
+        frameFormat = TextureFormat.RGBA8Unorm
+        hdrDrawn = false
+        framesWithoutHdr = HDR_IDLE_FRAMES
+    }
+    // KMK <--
 
     /** Kept from the first surface to answer; a later one on the same device reports the same. */
     internal fun resolve(surface: GPUSurface, adapter: GPUAdapter) {
         if (surfaceSupported != null) return
 
-        surfaceSupported = try {
-            surface.getCapabilities(adapter).formats.any { it == TextureFormat.RGBA16Float }
+        // KMK --> Read the complete capability unit, not only the HDR boolean.
+        try {
+            val capabilities = surface.getCapabilities(adapter)
+            val formats = capabilities.formats
+            surfaceFormatList = formats
+            surfaceSupported = formats.any { it == TextureFormat.RGBA16Float }
+            sdrFrameFormat = when {
+                formats.contains(TextureFormat.RGBA8Unorm) -> TextureFormat.RGBA8Unorm
+                formats.contains(TextureFormat.BGRA8Unorm) -> TextureFormat.BGRA8Unorm
+                formats.isNotEmpty() -> formats.first()
+                else -> TextureFormat.RGBA8Unorm
+            }
+            Log.i(
+                TAG,
+                "surface formats=${formats.joinToString(",")} usages=${capabilities.usages} " +
+                    "alpha=${capabilities.alphaModes.joinToString(",")} " +
+                    "present=${capabilities.presentModes.joinToString(",")} " +
+                    "HDR=$surfaceSupported sdr=$sdrFrameFormat",
+            )
         } catch (e: Exception) {
+            surfaceSupported = false
             Log.w(TAG, "Could not read surface capabilities - staying in SDR", e)
-            false
         }
+        // KMK <--
 
-        Log.i(TAG, "HDR surface support = $surfaceSupported")
         publishIfResolved()
     }
 
@@ -267,9 +322,22 @@ object Hdr {
     private val hdrLock = Any()
 
     val presentFormat: Int
-        get() = if (supportedByDevice && liveHdrCount > 0 && hdrRecentlyDrawn)
+        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+        get() = if (
+            supportedByDevice && liveHdrCount > 0 && hdrRecentlyDrawn &&
+            surfaceSupports(TextureFormat.RGBA16Float)
+        ) {
+        // KMK <--
             TextureFormat.RGBA16Float
-        else TextureFormat.RGBA8Unorm
+        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+        } else {
+        // KMK <--
+            // KMK --> Use the format the live surface actually advertises.
+            sdrFrameFormat
+            // KMK <--
+        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+        }
+        // KMK <--
 
     /**
      * Rendered frames drawing no HDR image before presentation drops back to SDR.

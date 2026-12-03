@@ -80,6 +80,9 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+// KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+import kotlinx.coroutines.cancel
+// KMK <--
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -205,6 +208,11 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
         private const val TILE_BYTES = TILE_SIZE * TILE_SIZE * 4
         private const val MIN_CACHE_BYTES = 16 * 1024 * 1024
         private const val MAX_CACHE_BYTES = 64 * 1024 * 1024
+        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+        private const val DEFAULT_CACHE_SCREENS = 1.5f
+        private const val LOW_MEMORY_CACHE_SCREENS = 0.8f
+        private const val LOW_MEMORY_BUDGET_RATIO = 0.5333f
+        // KMK <--
 
         /**
          * Score threshold [nextRequest] uses to tell a genuinely on-screen tile request from one
@@ -422,11 +430,82 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
         }
     }
 
+    // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+    /** Viewport-derived cache size, used only while [cacheByteBudget] is zero. */
+    var cacheScreens = DEFAULT_CACHE_SCREENS
+        set(value) {
+            field = value.coerceIn(0.5f, 3f)
+        }
+    // KMK <--
+
     /**
-     * Screens' worth of tiles to cache - the count itself follows the viewport ([budgetTiles]).
-     * 1.5 is what a flat 192 came to at 1440p.
+     * KMK --> Explicit host memory budget. Shrinks evict immediately; growth rebuilds the atlas
+     * between frames. A low-memory shrink is remembered until [restoreMemoryBudget], so a host
+     * republishing its nominal budget cannot accidentally undo the pressure response.
      */
-    var cacheScreens = 1.5f
+    @Volatile
+    var cacheByteBudget: Long = 0L
+        set(value) {
+            val requested = value.coerceAtLeast(0L)
+            val saved = byteBudgetBeforeLowMemory
+            val wanted = when {
+                saved == null -> requested
+                requested == 0L -> saved
+                else -> saved.coerceAtMost(requested)
+            }
+            val previous = field
+            if (wanted == previous) return
+            field = wanted
+            if (wanted < previous) {
+                runCatching { evict() }
+            } else if (atlasOrNull != null && budgetTiles() > atlasBudgetTiles) {
+                atlasGrowthPending = true
+            }
+        }
+
+    @Volatile
+    private var atlasGrowthPending = false
+
+    @Volatile
+    private var screensBeforeLowMemory: Float? = null
+
+    @Volatile
+    private var byteBudgetBeforeLowMemory: Long? = null
+
+    fun restoreMemoryBudget() {
+        var restored = false
+        screensBeforeLowMemory?.let {
+            screensBeforeLowMemory = null
+            cacheScreens = it
+            restored = true
+        }
+        byteBudgetBeforeLowMemory?.let {
+            byteBudgetBeforeLowMemory = null
+            cacheByteBudget = it
+            restored = true
+        }
+        if (!restored) return
+        if (atlasOrNull != null && budgetTiles() > atlasBudgetTiles) atlasGrowthPending = true
+        runCatching { evict() }
+    }
+
+    fun onLowMemory() {
+        if (cacheByteBudget > 0L) {
+            if (byteBudgetBeforeLowMemory == null) byteBudgetBeforeLowMemory = cacheByteBudget
+            cacheByteBudget = (cacheByteBudget * LOW_MEMORY_BUDGET_RATIO).toLong()
+        } else {
+            if (screensBeforeLowMemory == null) screensBeforeLowMemory = cacheScreens
+            cacheScreens = LOW_MEMORY_CACHE_SCREENS
+        }
+        runCatching { evict() }
+        if (atlasOrNull != null && atlasOrNull!!.side * atlasOrNull!!.side * 4L > 48L * 1024 * 1024) {
+            runCatching {
+                atlasOrNull?.destroy()
+                atlasOrNull = null
+            }
+        }
+    }
+    // KMK <--
 
     // The viewport the last draw saw - what the cache is sized against.
     private var viewportWidth = 0
@@ -435,8 +514,14 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
     // [budgetTiles] when the atlas was built - one fixed allocation, so the budget from then on.
     private var atlasBudgetTiles = 0
 
-    /** [cacheScreens] screens at [TILE_SIZE], ring included, within the cache byte range. */
+    // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+    /** Explicit bytes first, otherwise [cacheScreens] screens within the safe cache range. */
+    // KMK <--
     private fun budgetTiles(): Int {
+        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+        val explicit = cacheByteBudget
+        if (explicit > 0L) return (explicit / TILE_BYTES).toInt().coerceAtLeast(1)
+        // KMK <--
         if (viewportWidth <= 0 || viewportHeight <= 0) return MIN_CACHE_BYTES / TILE_BYTES
         val cols = ceil(viewportWidth / TILE_SIZE.toFloat()).toInt() + 2
         val rows = ceil(viewportHeight / TILE_SIZE.toFloat()).toInt() + 2
@@ -1474,11 +1559,16 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
         // only: this is the one point in a frame where no caller holds a grid, and tearing one
         // down mid-draw leaves the caller drawing from destroyed buffers - a segfault.
         atlasOrNull?.let { existing ->
-            if (existing.format != Hdr.frameFormat) {
+            // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+            if (existing.format != Hdr.frameFormat || atlasGrowthPending) {
+            // KMK <--
                 pages.values.forEach { it.destroyAll(existing) }
                 pages.clear()
                 existing.destroy()
                 atlasOrNull = null
+                // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+                atlasGrowthPending = false
+                // KMK <--
             }
         }
 
@@ -1691,12 +1781,17 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
         viewerOffsetX: Float,
         scale: Float,
         crop: Rect? = null,
+        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+        contentWidth: Float = dstWidth.toFloat(),
+        // KMK <--
     ): ContinuousAnchor? {
         if (page.width <= 0) return null
         // [crop], when given, is what fills the viewer's width; the page centres off it.
         val cropWidth = crop?.width() ?: page.width
         if (cropWidth <= 0) return null
-        val pageScaleAtZoom1 = dstWidth / cropWidth.toFloat()
+        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+        val pageScaleAtZoom1 = contentWidth / cropWidth.toFloat()
+        // KMK <--
         val pageScale = pageScaleAtZoom1 * scale
         val shiftX = crop?.let { pageScaleAtZoom1 * (page.width / 2f - it.exactCenterX()) }
             ?: 0f
@@ -1895,9 +1990,14 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
         scale: Float,
         suppressGeneration: Boolean,
         crop: Rect? = null,
+        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+        contentWidth: Float = dst.width.toFloat(),
+        // KMK <--
     ): Boolean = drawContinuous(
         pass, page, dst.width, dst.height, dst.format, cameraDocY, docTop, pageHeight, viewerOffsetX,
-        scale, suppressGeneration, crop,
+        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+        scale, suppressGeneration, crop, contentWidth,
+        // KMK <--
     )
 
     /** As the continuous [draw], without blitting - see the paged [ensureTiles]. */
@@ -1911,8 +2011,14 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
         viewerOffsetX: Float,
         scale: Float,
         crop: Rect? = null,
+        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+        contentWidth: Float = width.toFloat(),
+        // KMK <--
     ): Boolean = drawContinuous(
         null, page, width, height, 0, cameraDocY, docTop, pageHeight, viewerOffsetX, scale, false, crop,
+        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+        contentWidth,
+        // KMK <--
     )
 
     private fun drawContinuous(
@@ -1928,9 +2034,14 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
         scale: Float,
         suppressGeneration: Boolean,
         crop: Rect?,
+        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+        contentWidth: Float,
+        // KMK <--
     ): Boolean {
         val a = continuousAnchor(
-            page, width, height, cameraDocY, docTop, pageHeight, viewerOffsetX, scale, crop
+            // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+            page, width, height, cameraDocY, docTop, pageHeight, viewerOffsetX, scale, crop, contentWidth,
+            // KMK <--
         ) ?: return false
         return drawCore(
             pass,
@@ -3368,7 +3479,12 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
 
     /** What the budgeted tiles come to - the area every tile size is held to, whatever its own. */
     private val maxTileBytes
-        get() = (if (atlasOrNull != null) atlasBudgetTiles else budgetTiles()).toLong() * TILE_BYTES
+        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+        get() = minOf(
+            if (atlasOrNull != null) atlasBudgetTiles else budgetTiles(),
+            budgetTiles(),
+        ).toLong() * TILE_BYTES
+        // KMK <--
 
     private fun tileBytes(st: PageTiles) = st.tileSize.toLong() * st.tileSize * 4
 
@@ -3399,6 +3515,28 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
             i++
         }
     }
+
+    // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+    /**
+    // KMK <--
+     * KMK --> Abandon this whole renderer after its device died. No method on a retired GPU
+     * handle is safe, including close()/destroy(), so the owning viewer replaces this object
+     * instead of trying to clean and reuse it. Cancelling the worker prevents late tile jobs
+     * from publishing into the abandoned state.
+     */
+    internal fun abandonDeviceState() {
+        workerScope.cancel()
+        pages.clear()
+        atlasOrNull = null
+        timestampPool.clear()
+        stencilTextures.fill(null)
+        stencilViews.fill(null)
+        stencilWidth = 0
+        stencilHeight = 0
+        lutBindGroup = null
+        if (RenderPage.lut === imageLut) RenderPage.lut = null
+    }
+    // KMK <--
 
     /**
      * Free every tile. Safe from any thread; destruction runs on the render thread. Not a

@@ -164,6 +164,14 @@ class FullscreenFilterChain {
         }
     }
 
+    /** KMK --> Release the screen-sized pool under host memory pressure. */
+    fun onLowMemory() {
+        destroyPool()
+        poolWidth = 0
+        poolHeight = 0
+    }
+    // KMK <--
+
     fun cleanup() {
         filters.forEach { it.cleanup() }
         tailBlit.cleanup()

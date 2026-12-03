@@ -34,7 +34,9 @@ object TransitionFadeWhite : Transition() {
         ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder())
     }
 
-    private val fadeWhiteSampler by lazy {
+    // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+    private val fadeWhiteSampler = ca.mpreg.webgpuviewer.renderer.deviceCache {
+    // KMK <--
         WebGpuRenderer.device.createSampler()
     }
 
@@ -170,7 +172,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                     layout = fadeWhitePipeline.groupLayout(),
                     entries = arrayOf(
                         GPUBindGroupEntry(1, textureView = cachedView),
-                        GPUBindGroupEntry(2, sampler = fadeWhiteSampler)
+                        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+                        GPUBindGroupEntry(2, sampler = fadeWhiteSampler.get())
+                        // KMK <--
                     )
                 )
             )

@@ -94,7 +94,9 @@ object TransitionFlip : Transition() {
         ByteBuffer.allocateDirect(IMMEDIATE_BYTES).order(ByteOrder.nativeOrder())
     }
 
-    private val flipSampler by lazy {
+    // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+    private val flipSampler = ca.mpreg.webgpuviewer.renderer.deviceCache {
+    // KMK <--
         device.createSampler(
             GPUSamplerDescriptor(magFilter = FilterMode.Linear, minFilter = FilterMode.Linear)
         )
@@ -386,7 +388,9 @@ object TransitionFlip : Transition() {
                     layout = pipeline.groupLayout(), entries = arrayOf(
                         GPUBindGroupEntry(1, textureView = front),
                         GPUBindGroupEntry(2, textureView = back),
-                        GPUBindGroupEntry(3, sampler = flipSampler),
+                        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+                        GPUBindGroupEntry(3, sampler = flipSampler.get()),
+                        // KMK <--
                     )
                 )
             )

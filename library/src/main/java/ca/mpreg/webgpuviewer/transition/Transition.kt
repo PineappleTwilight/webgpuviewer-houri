@@ -297,7 +297,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                     GPUBindGroupDescriptor(
                         layout = regionPipeline.groupLayout(), entries = arrayOf(
                             GPUBindGroupEntry(1, textureView = cachedView),
-                            GPUBindGroupEntry(2, sampler = blitSampler)
+                            // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+                            GPUBindGroupEntry(2, sampler = blitSampler.get())
+                            // KMK <--
                         )
                     )
                 )
@@ -305,9 +307,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             pass.draw(6)
         }
 
-        private val blitSampler by lazy {
+        // KMK --> A sampler belongs to one device generation, just like the snapshot textures.
+        private val blitSampler = ca.mpreg.webgpuviewer.renderer.deviceCache {
             WebGpuRenderer.device.createSampler()
         }
+        // KMK <--
 
         private val blitByteBuffer = ThreadLocal.withInitial {
             ByteBuffer.allocateDirect(8).order(ByteOrder.nativeOrder())
@@ -353,6 +357,37 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         private var pendingDestroy2: GPUTexture? = null
         private var pendingView1: GPUTextureView? = null
         private var pendingView2: GPUTextureView? = null
+
+        // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+        /**
+        // KMK <--
+         * KMK --> Abandon every object owned by the retiring device. Pipelines and [blitSampler]
+         * already follow [WebGpuRenderer.deviceGeneration]; the snapshot textures/views and their
+         * deferred-destruction handles do not. Drop rather than close/destroy them: native teardown
+         * on a retired device is unsafe, and its memory is released with that device.
+         */
+        internal fun resetForDeviceRebuild() {
+            synchronized(cacheLock) {
+                cacheGeneration++
+                texture1 = null
+                texture2 = null
+                view1 = null
+                view2 = null
+                cachedPage1 = null
+                cachedPage2 = null
+                blittedKeys1 = emptySet()
+                blittedKeys2 = emptySet()
+                cacheWidth = 0
+                cacheHeight = 0
+                cacheFormat = 0
+                pendingDestroy1 = null
+                pendingDestroy2 = null
+                pendingView1 = null
+                pendingView2 = null
+            }
+            blitSampler.clear()
+        }
+        // KMK <--
 
         private fun ensureTexturesLocked(width: Int, height: Int) {
             // Destroy old pending textures (safe now - at least one frame has passed)
@@ -651,7 +686,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                     GPUBindGroupDescriptor(
                         layout = blitPipeline.groupLayout(), entries = arrayOf(
                             GPUBindGroupEntry(1, textureView = cachedView),
-                            GPUBindGroupEntry(2, sampler = blitSampler)
+                            // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
+                            GPUBindGroupEntry(2, sampler = blitSampler.get())
+                            // KMK <--
                         )
                     )
                 )
