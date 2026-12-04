@@ -243,13 +243,13 @@ class WebGpuRenderer {
         init {
             runBlocking {
                 try {
-                    // KMK --> Native-loading and adapter policy are extensions; v60's device
-                    // creation order and immediate-address-space requirement are preserved.
+                    // KMK --> Native-loading and diagnostics are extensions; initial and recovered
+                    // devices use v60's canonical Compatibility-only creation and immediate gate.
                     WebGpuDeviceRuntime.safeInitLibrary()
                     instance = WebGpuDeviceRuntime.createInstanceWithLibrary()
                     adapter = WebGpuDeviceRuntime.requestAdapter()
                     val adapterLimits = adapter.getLimits()
-                    device = WebGpuDeviceRuntime.requestDeviceBestEffort()
+                    device = WebGpuDeviceRuntime.requestDevice()
                     WebGpuDeviceRuntime.checkImmediateSupport(device)
                     WebGpuDeviceRuntime.noteDeviceReady(device, rebuilt = false)
                     // KMK <--

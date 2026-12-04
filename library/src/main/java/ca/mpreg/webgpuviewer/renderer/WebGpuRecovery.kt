@@ -57,7 +57,7 @@ internal class WebGpuRecovery(private val renderer: WebGpuRenderer) {
      */
     fun detachSurface() {
         renderer.surfaceDetached = true
-        if (WebGpuRenderer.isOnRenderThread()) return
+        if (!shouldDrainSurface(WebGpuRenderer.isOnRenderThread(), mutex.isLocked)) return
         try {
             runBlocking {
                 withTimeoutOrNull(FRAME_DRAIN_TIMEOUT_MS) {
@@ -261,7 +261,7 @@ internal class WebGpuRecovery(private val renderer: WebGpuRenderer) {
             }
             // An adapter is consumed by its first successful requestDevice, so always re-request.
             WebGpuRenderer.adapter = WebGpuDeviceRuntime.requestAdapter()
-            WebGpuRenderer.device = WebGpuDeviceRuntime.requestDeviceBestEffort()
+            WebGpuRenderer.device = WebGpuDeviceRuntime.requestDevice()
             WebGpuDeviceRuntime.checkImmediateSupport(WebGpuRenderer.device)
             WebGpuDeviceRuntime.noteDeviceReady(WebGpuRenderer.device, rebuilt = true)
             resetDeviceBoundCaches()

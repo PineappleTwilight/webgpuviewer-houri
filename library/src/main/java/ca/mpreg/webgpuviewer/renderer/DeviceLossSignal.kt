@@ -91,9 +91,7 @@ object DeviceLossSignal {
     // They are gone because the premise was false for the artifact this project ships -
     // `androidx.webgpu:webgpu:1.0.0-alpha06`'s `libwebgpu_c_bundled.so` has backend sources only
     // under `src/dawn/native/vulkan` and links no libEGL/libGLESv2, so no OpenGLES adapter can
-    // ever be enumerated. Every such request fell back to Vulkan, and the "fresh instance will
-    // find GLES" retry leaked a Dawn instance per recovery while the transfer path kept killing
-    // the device (2026-11-29 M8_4G: 51 generations, `frames=0`). The driver answer now lives in
-    // [DriverWorkaroundPolicy]: Dawn toggles on the device, which change the upload path itself.
+    // ever be enumerated. Initial and recovered devices now both use upstream v60's canonical
+    // Compatibility-only configuration; no fork core-feature upgrade or backend switch remains.
     // KMK <--
 }

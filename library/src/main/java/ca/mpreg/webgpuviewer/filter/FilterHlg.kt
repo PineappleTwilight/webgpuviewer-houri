@@ -1,61 +1,30 @@
 package ca.mpreg.webgpuviewer.filter
 
-import androidx.webgpu.BufferUsage
-import androidx.webgpu.GPUBindGroupEntry
-import androidx.webgpu.GPUBufferDescriptor
-import androidx.webgpu.GPUTextureView
-import ca.mpreg.webgpuviewer.renderer.deviceCache
 import java.nio.ByteBuffer
-import java.nio.ByteOrder
 
 class FilterHlg(
     exposure: Float = 0f,
     gamma: Float = 1f,
-) : FilterFullscreen() {
+) : FilterUniform16() {
     @Volatile var exposure: Float = exposure
         set(value) {
             field = value.coerceIn(-4f, 4f)
-            uniformsDirty = true
+            markUniformsDirty()
             invalidate()
         }
 
     @Volatile var gamma: Float = gamma
         set(value) {
             field = value.coerceIn(0.5f, 3f)
-            uniformsDirty = true
+            markUniformsDirty()
             invalidate()
         }
 
     override val active: Boolean get() = enabled && (exposure != 0f || gamma != 1f)
     override val code: String get() = FRAGMENT
-    @Volatile private var uniformsDirty = true
-    private val uniforms = deviceCache {
-        device.createBuffer(
-            GPUBufferDescriptor(label = label, size = 16, usage = BufferUsage.Uniform or BufferUsage.CopyDst)
-        )
+    override fun packUniforms(buffer: ByteBuffer) {
+        packHlg(buffer, exposure, gamma)
     }
-    private val uniformBytes: ByteBuffer by lazy { ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder()) }
-
-    override fun prepare(srcWidth: Int, srcHeight: Int) {
-        if (uniformsDirty || uniforms.willBuild) {
-            uniformsDirty = false
-            val b = uniformBytes
-            b.clear()
-            b.putFloat(exposure)
-            b.putFloat(gamma)
-            b.putFloat(0f)
-            b.putFloat(0f)
-            b.flip()
-            device.queue.writeBuffer(uniforms.get(), 0, b)
-        }
-    }
-
-    override fun entries(src: GPUTextureView): Array<GPUBindGroupEntry> = arrayOf(
-        GPUBindGroupEntry(0, buffer = uniforms.get()),
-        GPUBindGroupEntry(1, textureView = src),
-    )
-
-    override fun cleanup() { rebind() }
 
     companion object {
         const val FRAGMENT = """

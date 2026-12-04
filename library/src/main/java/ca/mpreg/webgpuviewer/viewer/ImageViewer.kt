@@ -594,6 +594,9 @@ fun ImageViewer(
                 state.invalidate()
                 state.collect()
             } finally {
+                // KMK --> Detach and drain before HDR/native surface teardown; cleanup is idempotent.
+                state.onSurfaceDestroyed()
+                // KMK <--
                 attachHdrSurface(null)
                 state.cleanup()
             }

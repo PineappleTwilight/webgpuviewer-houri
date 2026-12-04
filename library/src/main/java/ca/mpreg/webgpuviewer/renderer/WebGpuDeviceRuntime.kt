@@ -32,7 +32,7 @@ import java.util.concurrent.Executor
  * KMK --> Process-wide device services layered over upstream [WebGpuRenderer].
  *
  * Upstream owns the renderer's frame and surface lifecycle. This file owns only the host features
- * that lifecycle did not have: adapter diagnostics, the PowerVR device policy, loss/recovery
+ * that lifecycle did not have: adapter diagnostics, canonical device creation, loss/recovery
  * listeners, native-library fallbacks and device-generation bookkeeping. Keeping those here makes
  * an upstream renderer update a small hook merge instead of a replacement of its frame loop.
  * KMK <--
@@ -68,15 +68,9 @@ internal object WebGpuDeviceRuntime {
     val activeBackendName: String
         get() = BackendType.toString(activeBackend)
 
-    @Volatile
-    private var powerVrCompatDevice = false
-
-    @Volatile
-    private var deviceIsCore = false
-
+    /** Every device follows upstream v60: Compatibility mode, with no core-feature upgrade. */
     val deviceModeSummary: String
-        get() = (if (deviceIsCore) "core" else "compat") +
-            (if (powerVrCompatDevice) "(forced)" else "")
+        get() = "compat"
 
     @Volatile
     var deviceGeneration = 0L
@@ -174,10 +168,7 @@ internal object WebGpuDeviceRuntime {
             "desc=${info.description} backend=${BackendType.toString(info.backendType)}"
     }.getOrElse { "info unavailable: ${it::class.simpleName}" }
 
-    private fun hasFeature(adapter: GPUAdapter, feature: Int): Boolean =
-        runCatching { adapter.hasFeature(feature) }.getOrDefault(false)
-
-    /** Request an adapter and record the policy that every device built from it must follow. */
+    /** Request upstream's Compatibility adapter and retain its diagnostics for fork policies. */
     suspend fun requestAdapter(): GPUAdapter {
         val candidate = WebGpuRenderer.instance.requestAdapter(
             GPURequestAdapterOptions(featureLevel = FeatureLevel.Compatibility)
@@ -185,36 +176,18 @@ internal object WebGpuDeviceRuntime {
         activeBackend = runCatching { candidate.getInfo().backendType }
             .getOrDefault(BackendType.Undefined)
         adapterDescription = describeAdapter(candidate)
-        powerVrCompatDevice = DriverWorkaroundPolicy.needsCompatibilityDevice(
-            adapterDescription = adapterDescription,
-            backendIsVulkan = activeBackend == BackendType.Vulkan,
-        )
-        if (powerVrCompatDevice) {
-            Log.i(
-                "WebGpuRenderer",
-                "PowerVR Vulkan adapter; keeping the device in Compatibility mode " +
-                    "(upstream's configuration) - no core-features-and-limits",
-            )
-        }
         return candidate
     }
 
-    private fun requiredFeaturesFor(adapter: GPUAdapter, includeCore: Boolean): IntArray {
-        val features = mutableListOf<Int>()
-        if (
-            includeCore &&
-            !powerVrCompatDevice &&
-            hasFeature(adapter, FeatureName.CoreFeaturesAndLimits)
-        ) {
-            features += FeatureName.CoreFeaturesAndLimits
+    /** Canonical v60 features: TimestampQuery when offered, never CoreFeaturesAndLimits. */
+    private fun requiredFeaturesFor(adapter: GPUAdapter): IntArray =
+        if (adapter.hasFeature(FeatureName.TimestampQuery)) {
+            intArrayOf(FeatureName.TimestampQuery)
+        } else {
+            intArrayOf()
         }
-        if (hasFeature(adapter, FeatureName.TimestampQuery)) {
-            features += FeatureName.TimestampQuery
-        }
-        return features.toIntArray()
-    }
 
-    private fun deviceDescriptor(includeCore: Boolean = true) = GPUDeviceDescriptor(
+    private fun deviceDescriptor() = GPUDeviceDescriptor(
         deviceLostCallback = DeviceLostCallback { lost, reason, message ->
             // Compare native handles, not Java wrapper identity. A mismatch alone is not stale:
             // only a handle this process retired, a teardown, or a non-fault reason may be dropped.
@@ -254,28 +227,15 @@ internal object WebGpuDeviceRuntime {
             Log.e("WebGpuRenderer", "Uncaptured WebGPU error type=$type: $message")
         },
         uncapturedErrorCallbackExecutor = Executor(Runnable::run),
-        requiredFeatures = @SuppressLint("WrongConstant") requiredFeaturesFor(
-            WebGpuRenderer.adapter,
-            includeCore,
-        ),
+        requiredFeatures = @SuppressLint("WrongConstant") requiredFeaturesFor(WebGpuRenderer.adapter),
         requiredLimits = GPULimits(
             maxTextureDimension2D = WebGpuRenderer.adapter.getLimits().maxTextureDimension2D,
             maxImmediateSize = WebGpuRenderer.adapter.getLimits().maxImmediateSize,
         ),
     )
 
-    /** Keep the core upgrade where it works, but fail soft to upstream's Compatibility device. */
-    suspend fun requestDeviceBestEffort(): GPUDevice = try {
-        WebGpuRenderer.adapter.requestDevice(deviceDescriptor(includeCore = true))
-    } catch (e: Throwable) {
-        if (!hasFeature(WebGpuRenderer.adapter, FeatureName.CoreFeaturesAndLimits)) throw e
-        Log.w(
-            "WebGpuRenderer",
-            "requestDevice with core-features-and-limits failed; retrying compatibility-only",
-            e,
-        )
-        WebGpuRenderer.adapter.requestDevice(deviceDescriptor(includeCore = false))
-    }
+    /** Canonical v60 device request, shared by initial creation and every recovery. */
+    suspend fun requestDevice(): GPUDevice = WebGpuRenderer.adapter.requestDevice(deviceDescriptor())
 
     /** Upstream v60's gate, applied at initial creation and after every adapter rebuild. */
     fun checkImmediateSupport(device: GPUDevice) {
@@ -293,12 +253,9 @@ internal object WebGpuDeviceRuntime {
         WebGpuRenderer.deviceLost = false
         WebGpuRenderer.initError = null
         WebGpuRenderer.maxTextureDimension2D = device.getLimits().maxTextureDimension2D
-        deviceIsCore = runCatching {
-            device.getFeatures().features.contains(FeatureName.CoreFeaturesAndLimits)
-        }.getOrDefault(false)
         if (rebuilt) deviceGeneration++
         GpuTrace.mark(
-            "device gen=$deviceGeneration core=$deviceIsCore " +
+            "device gen=$deviceGeneration mode=$deviceModeSummary " +
                 "maxTex2D=${WebGpuRenderer.maxTextureDimension2D}",
         )
     }
@@ -312,10 +269,10 @@ internal object WebGpuDeviceRuntime {
         GpuTrace.mark("LOSS $source reason=$reason")
         Log.e("WebGpuRenderer", "WebGPU device lost from $source reason=$reason: $message")
         Log.e("WebGpuRenderer", "GPU trace:\n${GpuTrace.recentEvents()}")
-        if (powerVrCompatDevice) {
+        if (TileCachePolicy.isPowerVr(adapterDescription)) {
             Log.i(
                 "WebGpuRenderer",
-                "PowerVR device fault; the recovery rebuilds in Compatibility mode",
+                "PowerVR device fault; recovery uses canonical Compatibility mode",
             )
         }
         WebGpuRenderer.onDeviceLost?.invoke()

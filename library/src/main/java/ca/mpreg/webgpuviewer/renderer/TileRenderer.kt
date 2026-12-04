@@ -1790,7 +1790,7 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
         val cropWidth = crop?.width() ?: page.width
         if (cropWidth <= 0) return null
         // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
-        val pageScaleAtZoom1 = contentWidth / cropWidth.toFloat()
+        val pageScaleAtZoom1 = continuousPageScaleAtZoom1(contentWidth, cropWidth)
         // KMK <--
         val pageScale = pageScaleAtZoom1 * scale
         val shiftX = crop?.let { pageScaleAtZoom1 * (page.width / 2f - it.exactCenterX()) }

@@ -30,6 +30,9 @@ import ca.mpreg.webgpuviewer.renderer.FrameResult
 import ca.mpreg.webgpuviewer.renderer.Hdr
 import ca.mpreg.webgpuviewer.renderer.ImageFilter
 import ca.mpreg.webgpuviewer.renderer.Sampler
+// KMK --> Surface teardown lifecycle policy; see FEATURE_LEDGER.md.
+import ca.mpreg.webgpuviewer.renderer.SurfaceTeardownPolicy
+// KMK <--
 import ca.mpreg.webgpuviewer.renderer.TileRenderer
 import ca.mpreg.webgpuviewer.renderer.WebGpuRenderer
 import ca.mpreg.webgpuviewer.renderer.WebGpuRenderer.Companion.dispatcher
@@ -48,6 +51,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 open class ImageViewerState(var isVertical: Boolean = false, var isReversed: Boolean = false) {
     val renderer = WebGpuRenderer()
+
+    // KMK --> One detach transition is shared by the surface callback and direct cleanup.
+    private val surfaceTeardown = SurfaceTeardownPolicy()
+    // KMK <--
 
     // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
     @Volatile
@@ -392,6 +399,9 @@ open class ImageViewerState(var isVertical: Boolean = false, var isReversed: Boo
     @Synchronized
     fun init(scope: CoroutineScope, surface: Surface, width: Int, height: Int) {
         this.renderer.init(scope, surface, width, height)
+        // KMK --> Re-arm only when the renderer also cleared its detached flag for a valid surface.
+        surfaceTeardown.reset(surface.isValid)
+        // KMK <--
         reshow = true
         this.scope = scope
         Hdr.requestFrame = invalidateCallback
@@ -778,11 +788,10 @@ open class ImageViewerState(var isVertical: Boolean = false, var isReversed: Boo
 
     // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
     fun onSurfaceDestroyed() {
-        renderer.detachSurface()
+        surfaceTeardown.onSurfaceDestroyed(renderer::detachSurface)
     }
-    // KMK <--
 
-    fun cleanup() {
+    fun cleanup() = surfaceTeardown.cleanup(renderer::detachSurface) {
         animationJob?.cancel()
         onScreenPages = emptyList()
         // Held by an object that outlives this state, so it has to be dropped by hand - but only
@@ -796,4 +805,5 @@ open class ImageViewerState(var isVertical: Boolean = false, var isReversed: Boo
         tiles.cleanup()
         renderer.cleanup()
     }
+    // KMK <--
 }
