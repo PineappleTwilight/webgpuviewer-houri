@@ -14,6 +14,9 @@ import ca.mpreg.webgpuviewer.draw.clear
 import ca.mpreg.webgpuviewer.renderer.Image
 import ca.mpreg.webgpuviewer.renderer.RenderPage
 import ca.mpreg.webgpuviewer.renderer.WebGpuRenderer
+// KMK --> Live Compose placement must use the same content-width scale as GPU capture.
+import ca.mpreg.webgpuviewer.renderer.continuousPageScaleAtZoom1
+// KMK <--
 import ca.mpreg.webgpuviewer.renderer.solveImagePlacement
 import ca.mpreg.webgpuviewer.viewer.ImageViewerContinuousState.Companion.MAX_PAGE_WALK
 import ca.mpreg.webgpuviewer.viewer.ImageViewerContinuousState.Companion.MAX_VISIBLE_PAGES
@@ -300,9 +303,19 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
             guard = 0
             while (guard++ < MAX_PAGE_WALK) {
                 val page = getPage(0) ?: return
-                val pageHeight = getPageSlotHeight(page)
-                // Unsized (composed, pre-measure): stepped past once the scroll is beyond its top.
-                if (scrollYInternal <= pageHeight) break
+                // KMK --> A composed page with no measured content cannot consume scroll distance.
+                val contentHeight = getPageHeight(page)
+                val pageHeight = contentHeight + pageGapPx
+                when (continuousForwardPageAction(scrollYInternal, contentHeight, pageHeight)) {
+                    ContinuousForwardPageAction.HOLD_POSITION -> break
+                    ContinuousForwardPageAction.WAIT_FOR_SIZE -> {
+                        // No latent remainder: it would jump when the real height arrives.
+                        scrollYInternal = 0.0
+                        break
+                    }
+                    ContinuousForwardPageAction.ADVANCE_PAGE -> Unit
+                }
+                // KMK <--
                 if (getPage(1) == null) {
                     scrollYInternal = pageHeight.toDouble()
                     break
@@ -810,7 +823,9 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
         PagePlacement(
             left = composeLeft(anchorX, s, screenW),
             top = composeTop(anchorY, s, docTop),
-            scale = s * screenW / page.width,
+            // KMK --> The snapshot fits contentWidth, not the surface's full width.
+            scale = s * continuousPageScaleAtZoom1(contentWidth, page.width),
+            // KMK <--
         )
     }
 
