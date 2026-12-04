@@ -886,6 +886,9 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
     ) {
         val s = snapshot as ContinuousRenderSnapshot
         tiles.newFrame()
+        // KMK --> Match the shared pass's attachment state, including cache-free rendering.
+        val pagePipeline = continuousPagePipeline(tiles.enabled)
+        // KMK <--
         // Still clear: the swapchain rotates buffers, so leaving it would show a stale frame.
         if (s.pages.isEmpty()) {
             Draw.clear(encoder, texture, s.backgroundColor)
@@ -976,6 +979,9 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                             )
                             RenderPage.renderFast(
                                 pass, image, texture, x, y, imageScale,
+                                // KMK --> A stencil-free pass must use the unmasked pipeline twins.
+                                masked = pagePipeline == ContinuousPagePipeline.MASKED,
+                                // KMK <--
                                 src = crop?.let {
                                     cropInImage(
                                         it,
@@ -1004,7 +1010,10 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                             // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
                             (anchorX + s.scale * contentWidth / 2f) / dstW,
                             // KMK <--
-                            (top + s.scale * vp.contentHeight) / dstH
+                            // KMK --> Fade rects share the same attachment contract as page draws.
+                            (top + s.scale * vp.contentHeight) / dstH,
+                            masked = pagePipeline == ContinuousPagePipeline.MASKED,
+                            // KMK <--
                         )
                     }
                 }

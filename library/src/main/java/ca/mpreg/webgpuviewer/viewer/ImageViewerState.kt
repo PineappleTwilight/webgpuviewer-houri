@@ -689,7 +689,9 @@ open class ImageViewerState(var isVertical: Boolean = false, var isReversed: Boo
                 // Fresh each frame: the tile blit marks what it covered so masked draws skip
                 // re-shading it. Discarded afterward - nothing reads it across frames.
                 // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
-                depthStencilAttachment = if (tiles.enabled) {
+                depthStencilAttachment = if (
+                    continuousPagePipeline(tiles.enabled) == ContinuousPagePipeline.MASKED
+                ) {
                     GPURenderPassDepthStencilAttachment(
                         view = tiles.stencilViewFor(texture),
                         stencilLoadOp = LoadOp.Clear,

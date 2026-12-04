@@ -55,11 +55,7 @@ internal object WebGpuDeviceRuntime {
         get() = TileCachePolicy.isEnabled(tileCacheRequested, adapterDescription)
 
     val tileCacheOffReason: String
-        get() = when {
-            tileCacheUsable -> ""
-            TileCachePolicy.isPowerVr(adapterDescription) -> "powervr"
-            else -> "preference"
-        }
+        get() = if (tileCacheUsable) "" else "preference"
 
     @Volatile
     var activeBackend: Int = BackendType.Undefined

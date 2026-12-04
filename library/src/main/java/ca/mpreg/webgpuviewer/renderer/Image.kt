@@ -389,11 +389,13 @@ class Image private constructor(
             var textureHeight = height
             var scale = 1f
 
-            while (width * scale > TILESIZE || height * scale > TILESIZE) {
+            // KMK --> The direct path needs the whole chain, not only levels above one texture tile.
+            var guard = 0
+            while (ImageMipPolicy.shouldBuildNextLevel(textureWidth, textureHeight) && guard++ < 16) {
                 scale /= 2
-                val newWidth = floor(width * scale).toInt()
-                val newHeight = floor(height * scale).toInt()
-                if (newWidth < 1 || newHeight < 1) break
+                val newWidth = floor(width * scale).toInt().coerceAtLeast(1)
+                val newHeight = floor(height * scale).toInt().coerceAtLeast(1)
+                // KMK <--
                 Log.d("Renderer", "Create mipmap using CPU ${scale} ${newWidth} ${newHeight}")
 
                 currentPixels = withContext(Dispatchers.Default) {
@@ -760,7 +762,9 @@ class Image private constructor(
         if (isHdr) Hdr.noteHdrDrawn(this, hdrHeadroom)
         if (mipmaps.isEmpty()) return emptyList()
 
-        val level = floor(log2(1 / scale)).toInt().coerceIn(0, mipmaps.size - 1)
+        // KMK --> Cache-free minification samples the nearest mip, not the aliasing floor.
+        val level = ImageMipPolicy.levelForScale(scale, mipmaps.size)
+        // KMK <--
         val mipmap = source ?: mipmaps[level]
 
         val adjustedX = x + offsetX / dst.width + WebGpuRenderer.offsetX
