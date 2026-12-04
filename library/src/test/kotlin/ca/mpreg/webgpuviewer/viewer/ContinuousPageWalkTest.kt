@@ -1,6 +1,8 @@
 package ca.mpreg.webgpuviewer.viewer
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ContinuousPageWalkTest {
@@ -99,5 +101,74 @@ class ContinuousPageWalkTest {
 
         assertEquals("chapter 1 / loading", pages[index].name)
         assertEquals(0.0, scrollY, 0.0)
+    }
+}
+
+class ContinuousAnchorTest {
+    @Test
+    fun composeOriginUsesTheCenteredContentColumn() {
+        assertEquals(270f, continuousComposeLeft(540f, 1f, 540f))
+        assertEquals(0f, continuousComposeLeft(540f, 1f, 1_080f))
+        assertEquals(160f, continuousComposeLeft(700f, 2f, 540f))
+    }
+
+    @Test
+    fun decodeGrowthPreservesAbsoluteOffset() {
+        assertEquals(
+            1_600.0,
+            continuousScrollAfterPageHeightChange(1_600.0, 1_920f, 8_192f, false),
+            0.0,
+        )
+        assertEquals(
+            1_900.0,
+            continuousScrollAfterPageHeightChange(1_900.0, 1_920f, 8_192f, false),
+            0.0,
+        )
+    }
+
+    @Test
+    fun decodeShrinkStopsAtTheNewBottom() {
+        assertEquals(
+            1_000.0,
+            continuousScrollAfterPageHeightChange(1_600.0, 1_920f, 1_000f, false),
+            0.0,
+        )
+    }
+
+    @Test
+    fun viewportResizePreservesFractionalOffset() {
+        assertEquals(
+            3_200.0,
+            continuousScrollAfterPageHeightChange(1_600.0, 1_920f, 3_840f, true),
+            0.0,
+        )
+        assertEquals(
+            800.0,
+            continuousScrollAfterPageHeightChange(1_600.0, 3_840f, 1_920f, true),
+            0.0,
+        )
+    }
+
+    @Test
+    fun decodeGrowthDoesNotCarryAnOldPlaceholderEndPinToTheDecodedBottom() {
+        assertFalse(shouldHoldDocumentEndAfterPageHeightChange(false, true))
+        assertTrue(shouldHoldDocumentEndAfterPageHeightChange(true, true))
+        assertFalse(shouldHoldDocumentEndAfterPageHeightChange(true, false))
+    }
+
+    @Test
+    fun missingOrInvalidMeasurementsDoNotMoveTheReader() {
+        assertEquals(1_600.0, continuousScrollAfterPageHeightChange(1_600.0, 0f, 8_192f, false), 0.0)
+        assertEquals(1_600.0, continuousScrollAfterPageHeightChange(1_600.0, 1_920f, 0f, false), 0.0)
+        assertEquals(
+            1_600.0,
+            continuousScrollAfterPageHeightChange(1_600.0, Float.NaN, 8_192f, false),
+            0.0,
+        )
+        assertEquals(
+            1_600.0,
+            continuousScrollAfterPageHeightChange(1_600.0, 1_920f, 1_920f, false),
+            0.0,
+        )
     }
 }

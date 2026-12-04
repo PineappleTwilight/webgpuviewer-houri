@@ -227,6 +227,11 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
     /** Slot height page 0 was last measured at, to carry the position across a decode. */
     private var currentPageHeight: Float? = null
 
+    // KMK --> Distinguish viewport rotation from a placeholder gaining its decoded dimensions.
+    private var currentPageViewportWidth: Int? = null
+    private var currentPageViewportHeight: Int? = null
+    // KMK <--
+
     /** Set by [savePosition], applied by [captureRenderState] once a page is actually available. */
     private var pendingRestore: ContinuousPosition? = null
 
@@ -673,13 +678,26 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
 
         if (page0 != null) {
             val pageHeight = getPageSlotHeight(page0)
-            // A decode correcting a placeholder's height holds the same fraction of the page.
-            // Both heights must be measured - an unmeasured one is no baseline.
-            val ratio = currentPageHeight
+            // KMK --> Keep viewport resizing distinct from a decode correcting placeholder geometry.
+            val viewportResized = currentPageViewportWidth?.let {
+                it != width || currentPageViewportHeight != height
+            } == true
+            val previousPageHeight = currentPageHeight
                 ?.takeIf { it > 0f && pageHeight > 0f && pageHeight != it }
-                ?.let { (pageHeight / it).toDouble() }
-            val wasPinned = ratio != null && maxScrollY()?.let { scrollYInternal >= it } == true
-            if (ratio != null) scrollYInternal *= ratio
+            val wasPinned = shouldHoldDocumentEndAfterPageHeightChange(
+                viewportResized = viewportResized,
+                wasAtDocumentEnd = previousPageHeight != null &&
+                    maxScrollY()?.let { scrollYInternal >= it } == true,
+            )
+            if (previousPageHeight != null) {
+                scrollYInternal = continuousScrollAfterPageHeightChange(
+                    scrollY = scrollYInternal,
+                    previousSlotHeight = previousPageHeight,
+                    newSlotHeight = pageHeight,
+                    viewportResized = viewportResized,
+                )
+            }
+            // KMK <--
             if (pageHeight > 0f) currentPageHeight = pageHeight
             // A decode can shorten the document under a position already at its end.
             clampToDocumentEnd()
@@ -687,6 +705,10 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                 if (it >= 0.0 && scrollYInternal < it) scrollYInternal = it
             }
         }
+        // KMK --> Sample only after the correction above has seen the previous viewport.
+        currentPageViewportWidth = width
+        currentPageViewportHeight = height
+        // KMK <--
 
         // After the clamp, which can step the page at 0 back.
         val y0 = if (page0 != null) (-scrollYInternal + slideOffset).toFloat() else 0f
@@ -821,9 +843,9 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
         val anchorY = screenH / 2f - s * cameraDocY + s * WebGpuRenderer.offsetY * screenH
 
         PagePlacement(
-            left = composeLeft(anchorX, s, screenW),
+            // KMK --> Compose origin and scale fit contentWidth, not the surface's full width.
+            left = composeLeft(anchorX, s, contentWidth),
             top = composeTop(anchorY, s, docTop),
-            // KMK --> The snapshot fits contentWidth, not the surface's full width.
             scale = s * continuousPageScaleAtZoom1(contentWidth, page.width),
             // KMK <--
         )
@@ -834,8 +856,10 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
      * otherwise the snapshot sits up to half a pixel off, and softer, while both show. Paged placements
      * are already whole.
      */
-    private fun composeLeft(anchorX: Float, scale: Float, screenW: Float) =
-        round(anchorX - scale * screenW / 2f)
+    // KMK --> Share the content-column origin with the pure placement harness.
+    private fun composeLeft(anchorX: Float, scale: Float, contentWidth: Float) =
+        continuousComposeLeft(anchorX, scale, contentWidth)
+    // KMK <--
 
     private fun composeTop(anchorY: Float, scale: Float, docTop: Float) =
         round(anchorY + scale * docTop)
@@ -932,11 +956,9 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                             // A composed page lands where the window draws it - see [composeLeft].
                             val compose = page is ImagePage.Compose
                             val targetX = if (compose) {
-                                composeLeft(
-                                    anchorX,
-                                    s.scale,
-                                    dstW
-                                ) + 0.5f * imageScale * image.width
+                                // KMK --> Match the live window's content-column origin exactly.
+                                composeLeft(anchorX, s.scale, contentWidth) + 0.5f * imageScale * image.width
+                                // KMK <--
                             } else {
                                 anchorX + s.scale * docCenterX
                             }

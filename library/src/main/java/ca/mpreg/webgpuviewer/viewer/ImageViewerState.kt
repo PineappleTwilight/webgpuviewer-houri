@@ -50,6 +50,14 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
 open class ImageViewerState(var isVertical: Boolean = false, var isReversed: Boolean = false) {
+    // KMK --> TileRenderer's enabled setter can synchronously invalidate during construction.
+    /** Anything changed since the last frame, however many invalidates said so. */
+    private val dirty = AtomicBoolean(true)
+
+    /** Wakes [collect] when there is nothing to draw. Buffered, so no send races [dirty]'s check. */
+    private val renderWake = Channel<Unit>(Channel.CONFLATED)
+    // KMK <--
+
     val renderer = WebGpuRenderer()
 
     // KMK --> One detach transition is shared by the surface callback and direct cleanup.
@@ -215,11 +223,12 @@ open class ImageViewerState(var isVertical: Boolean = false, var isReversed: Boo
     /** Whether two fingers scale the page. Off leaves the page at whatever scale it is on. */
     var pinchZoomEnabled: Boolean = true
 
+    // KMK --> Loading placeholders are live content, not a stage to paint once.
     /**
-     * Anything moving draws live, as do an animated page's frames; a view at rest is shown once as
-     * it is, unless a moving frame just showed it, and again once no [ImagePage.isPlaceholder] or
-     * fade is left - then held until its tiles are all cut.
+     * Anything moving or still loading draws live, as do an animated page's frames. A view at rest
+     * shows its fast content once, then holds until its tiles are all cut.
      */
+    // KMK <--
     @Volatile
     var holdUntilFinal: Boolean = false
         set(value) {
@@ -433,17 +442,11 @@ open class ImageViewerState(var isVertical: Boolean = false, var isReversed: Boo
 
     var transition: Transition = if (isVertical) TransitionBasic.Vertical else TransitionBasic
 
-    // Anything changed since the last frame, however many invalidates said so.
-    private val dirty = AtomicBoolean(true)
-
     @Volatile
     private var reportedUnavailable = false
 
     @Volatile
     private var retries = 0
-
-    // Wakes [collect] when there is nothing to draw. Buffered, so no send races [dirty]'s check.
-    private val renderWake = Channel<Unit>(Channel.CONFLATED)
 
     fun invalidate() {
         dirty.set(true)
@@ -543,11 +546,10 @@ open class ImageViewerState(var isVertical: Boolean = false, var isReversed: Boo
         }
     }
 
-    /** How far a view at rest is from final; [holdUntilFinal] paints each stage once. */
-    private enum class Stage { Loading, Fast, Final }
-
     // What the screen shows, of a view at rest, and of which view. Render thread only.
-    private var shown: Stage? = null
+    // KMK --> The hold decision is shared with the pure renderer harness.
+    private var shown: HoldStage? = null
+    // KMK <--
     private var shownView: Any? = null
 
     // A new or resized surface shows nothing yet.
@@ -568,19 +570,21 @@ open class ImageViewerState(var isVertical: Boolean = false, var isReversed: Boo
             shownView = view
             shown = null
         }
+        // KMK --> Loading progress/stage/animation must reach the screen on every invalidation.
         val stage = when {
             isMoving(snapshot) -> {
-                shown = Stage.Fast
+                shown = HoldStage.Fast
                 return false
             }
 
             // Set with the snapshot, which isn't captured again until this frame is done.
-            !heldPages.all { it.isSettled } -> Stage.Loading
-            !tilesComplete(snapshot) -> Stage.Fast
-            else -> Stage.Final
+            !heldPages.all { it.isSettled } -> HoldStage.Loading
+            !tilesComplete(snapshot) -> HoldStage.Fast
+            else -> HoldStage.Final
         }
-        if (stage != Stage.Final && stage == shown) return true
+        if (shouldHoldUntilFinal(stage, shown)) return true
         shown = stage
+        // KMK <--
         return false
     }
 

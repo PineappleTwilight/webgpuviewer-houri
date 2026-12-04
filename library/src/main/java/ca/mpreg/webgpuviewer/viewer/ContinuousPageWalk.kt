@@ -1,5 +1,7 @@
 package ca.mpreg.webgpuviewer.viewer
 
+import kotlin.math.round
+
 /** What one forward page-walk iteration must do before it may change the current page. */
 internal enum class ContinuousForwardPageAction {
     HOLD_POSITION,
@@ -27,3 +29,39 @@ internal fun continuousForwardPageAction(
         else -> ContinuousForwardPageAction.ADVANCE_PAGE
     }
 }
+
+/**
+ * Resolve the current-page offset after its measured slot height changes.
+ *
+ * A viewport resize preserves the reader's fractional position. A decode correcting placeholder
+ * geometry instead preserves the absolute offset: multiplying it by a long strip's growth ratio
+ * teleports the reader past content it never saw. Shrinking decoded geometry stops at its new bottom;
+ * the caller's ordinary document-end clamp still applies afterwards.
+ */
+internal fun continuousScrollAfterPageHeightChange(
+    scrollY: Double,
+    previousSlotHeight: Float,
+    newSlotHeight: Float,
+    viewportResized: Boolean,
+): Double {
+    if (
+        !scrollY.isFinite() ||
+        previousSlotHeight <= 0f || !previousSlotHeight.isFinite() ||
+        newSlotHeight <= 0f || !newSlotHeight.isFinite() ||
+        newSlotHeight == previousSlotHeight
+    ) {
+        return scrollY
+    }
+    if (!viewportResized) return scrollY.coerceAtMost(newSlotHeight.toDouble())
+    return scrollY * (newSlotHeight.toDouble() / previousSlotHeight.toDouble())
+}
+
+/** Only a real viewport resize carries an at-end pin into changed page geometry. */
+internal fun shouldHoldDocumentEndAfterPageHeightChange(
+    viewportResized: Boolean,
+    wasAtDocumentEnd: Boolean,
+): Boolean = viewportResized && wasAtDocumentEnd
+
+/** Left edge of a Compose page centered on the resolved content column, not the whole surface. */
+internal fun continuousComposeLeft(anchorX: Float, scale: Float, contentWidth: Float): Float =
+    round(anchorX - scale * contentWidth / 2f)
