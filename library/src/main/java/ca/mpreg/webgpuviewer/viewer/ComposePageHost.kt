@@ -302,7 +302,9 @@ internal class ComposePageHost(context: Context) : FrameLayout(context) {
         renderer.lastSeen = seen
         // A drag delivers no movement on some frames, and a handover on each of those would only
         // be handed back on the next.
-        return seen.takeIf { renderer.stillPasses >= STILL_PASSES }
+        // KMK --> Live loading chrome tracks motion; captured pages still wait for stillness.
+        return composeWindowPlacement(page, seen, renderer.stillPasses, STILL_PASSES)
+        // KMK <--
     }
 
     /** A spread side may be a composition and gets half the viewport, so it's tracked, not inferred. */
@@ -609,6 +611,9 @@ internal class ComposePageHost(context: Context) : FrameLayout(context) {
          */
         fun needsEveryFrame(): Boolean {
             if (released) return false
+            // KMK --> An off-screen live loader costs no frame work or bitmap capture.
+            if (page.usesLiveWindow) return placement != null || page.isOnScreen
+            // KMK <--
             if (placement != null) return true
             if (gaveUp) return false
             if (!page.hasSnapshot || warmup > 0) return true
@@ -644,6 +649,15 @@ internal class ComposePageHost(context: Context) : FrameLayout(context) {
                 // A new size is a new chance.
                 failures = 0
             }
+
+            // KMK --> The window draws live chrome directly; skip bitmap allocation and texture upload.
+            if (!shouldCaptureComposePage(page)) {
+                layoutContent()
+                dirty = false
+                return
+            }
+            // KMK <--
+
             if (failures >= MAX_FAILURES) {
                 // Transient shortages (mostly memory) pass; retry at idle pace rather than leave the page blank.
                 if (System.nanoTime() - failedAtNanos < FAILURE_COOLDOWN_NANOS) return
@@ -914,6 +928,19 @@ internal class ComposePageHost(context: Context) : FrameLayout(context) {
         const val STILL_PASSES = 3
     }
 }
+
+// KMK --> Pure decisions shared by the host and the live-loading regression harness.
+/** Live chrome follows [seen] immediately; captured chrome waits for [STILL_PASSES]. */
+internal fun composeWindowPlacement(
+    page: ImagePage.Compose,
+    seen: PagePlacement?,
+    stillPasses: Int,
+    requiredStillPasses: Int = 3,
+): PagePlacement? = seen.takeIf { page.usesLiveWindow || stillPasses >= requiredStillPasses }
+
+/** Live window content has no snapshot to allocate, draw, copy or upload. */
+internal fun shouldCaptureComposePage(page: ImagePage.Compose): Boolean = !page.usesLiveWindow
+// KMK <--
 
 /** Where a carried page sits on the surface: its top-left, and screen pixels per page pixel. */
 internal data class PagePlacement(val left: Float, val top: Float, val scale: Float) {

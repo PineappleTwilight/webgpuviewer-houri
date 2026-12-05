@@ -864,22 +864,43 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
     private fun composeTop(anchorY: Float, scale: Float, docTop: Float) =
         round(anchorY + scale * docTop)
 
-    /**
-     * [page]'s slot top in document space, walked off [anchorDocY] as [captureLocked] does.
-     *
-     * Downward only: a page above page 0 is on screen only while [animateSlideIn] slides it, and nothing places
-     * a sliding page.
-     */
+    // KMK --> Live window placement walks both directions from the current anchor.
+    /** [page]'s slot top in document space, walked off [anchorDocY] as [captureLocked] does. */
     private fun docTopOf(page: ImagePage): Float? {
+        val anchorPage = getPage(0) ?: return null
+        if (page === anchorPage) return anchorDocY
+
+        // screenPlacement is called for an on-screen page, so the last render walk already knows
+        // both identities. Resolve between them without fetching the chain again.
+        val visible = onScreenPages
+        val targetPosition = visible.indexOfFirst { it === page }
+        val anchorPosition = visible.indexOfFirst { it === anchorPage }
+        if (targetPosition >= 0 && anchorPosition >= 0) {
+            var top = anchorDocY
+            if (targetPosition > anchorPosition) {
+                for (i in anchorPosition until targetPosition) top += getPageSlotHeight(visible[i])
+            } else {
+                for (i in targetPosition until anchorPosition) top -= getPageSlotHeight(visible[i])
+            }
+            return top
+        }
+
         var docTop = anchorDocY
         for (i in 0..MAX_VISIBLE_PAGES) {
-            val candidate = getPage(i) ?: return null
+            val candidate = getPage(i) ?: break
             if (candidate === page) return docTop
             // An unsized page adds nothing, as in the render walk.
             docTop += getPageSlotHeight(candidate)
         }
+        docTop = anchorDocY
+        for (i in -1 downTo -MAX_VISIBLE_PAGES) {
+            val candidate = getPage(i) ?: return null
+            docTop -= getPageSlotHeight(candidate)
+            if (candidate === page) return docTop
+        }
         return null
     }
+    // KMK <--
 
     override suspend fun renderSnapshot(
         encoder: GPUCommandEncoder, texture: GPUTexture, snapshot: Any

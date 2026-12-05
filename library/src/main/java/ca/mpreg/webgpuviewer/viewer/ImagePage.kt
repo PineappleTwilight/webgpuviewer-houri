@@ -1024,6 +1024,17 @@ open class ImagePage {
         /** The content redraws whenever it recomposes, so a tile grid would only ever churn. */
         override var highQuality: Boolean = false
 
+        // KMK --> Continuous loading chrome lives in the window instead of being captured to a texture.
+        /**
+         * True for lightweight, animated chrome that should follow the viewport directly.
+         *
+         * Such a page needs no snapshot: the host measures and lays out its ComposeView, then draws it
+         * at the live page placement every frame. Ordinary pages keep snapshot rendering for motion and
+         * transitions.
+         */
+        open val usesLiveWindow: Boolean get() = false
+        // KMK <--
+
         init {
             // Chrome is drawn at the size it asked for, so there is nothing to zoom into and
             // nothing to fit: unpinned, a card smaller than the viewport is magnified to fill it.
