@@ -12,6 +12,20 @@ package ca.mpreg.webgpuviewer.renderer
  * requirement. When a user disables the cache, [ImageMipPolicy] keeps the direct path's minification
  * quality instead of reverting to full-resolution bilinear sampling.
  */
+/** Resolve a host budget publication against the low-memory shrink still in force. */
+internal fun resolveTileCacheBudget(requested: Long, savedBeforeLowMemory: Long?, current: Long): Long {
+    val safeRequested = requested.coerceAtLeast(0L)
+    if (savedBeforeLowMemory == null) return safeRequested
+    val nominal = if (safeRequested == 0L) {
+        savedBeforeLowMemory
+    } else {
+        savedBeforeLowMemory.coerceAtMost(safeRequested)
+    }
+    // The saved value is the restoration ceiling, not permission to grow on the next poll. Only
+    // restoreMemoryBudget clears it; a genuinely lower request or another low-memory rung can shrink.
+    return current.coerceAtMost(nominal)
+}
+
 internal object TileCachePolicy {
 
     private val POWERVRS = listOf("powervr", "img-tec", "imagination", "rogue")

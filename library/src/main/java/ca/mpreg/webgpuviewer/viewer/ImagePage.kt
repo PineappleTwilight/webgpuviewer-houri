@@ -1015,7 +1015,13 @@ open class ImagePage {
 
         /** Set by the host once it has measured [size] against the viewport. */
         internal fun resize(value: IntSize) {
+            // KMK --> A continuous Auto page is excluded from the render walk at 0x0. Its first
+            // measurement must wake that walk, especially when live-window chrome has no snapshot
+            // capture that would otherwise invalidate it. Repeating a size costs no frame.
+            if (footprint == value) return
             footprint = value
+            parent?.invalidate()
+            // KMK <--
         }
 
         /** What the viewer letterboxes and fades toward around a page smaller than the screen. */

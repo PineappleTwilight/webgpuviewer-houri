@@ -446,13 +446,7 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
     @Volatile
     var cacheByteBudget: Long = 0L
         set(value) {
-            val requested = value.coerceAtLeast(0L)
-            val saved = byteBudgetBeforeLowMemory
-            val wanted = when {
-                saved == null -> requested
-                requested == 0L -> saved
-                else -> saved.coerceAtMost(requested)
-            }
+            val wanted = resolveTileCacheBudget(value, byteBudgetBeforeLowMemory, field)
             val previous = field
             if (wanted == previous) return
             field = wanted
