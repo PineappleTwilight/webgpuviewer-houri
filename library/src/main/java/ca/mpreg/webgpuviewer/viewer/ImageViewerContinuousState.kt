@@ -617,7 +617,22 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
         val contentHeight: Float,
         /** As [getPageHeight] measured it, so the draw places what the layout sized. */
         val crop: Rect?,
+        // KMK --> Reuse one measured walk for placement and the document-end proof.
+        val viewportTop: Float,
+        // KMK <--
     )
+
+    // KMK --> A walk stays local until its document-end answer is known.
+    private class PageWalk(
+        val pages: List<VisiblePage>,
+        val visible: List<ImagePage>,
+        val margin: List<ImagePage>,
+        val below: Int,
+        val above: Int,
+        val readThrough: ImagePage?,
+        val maxScrollYIsNull: Boolean,
+    )
+    // KMK <--
 
     private class ContinuousRenderSnapshot(
         val pages: List<VisiblePage>,
@@ -667,70 +682,19 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
         return snapshot
     }
 
-    private fun captureLocked(): ContinuousRenderSnapshot = synchronized(scrollLock) {
-        val screenH = height.toFloat()
-
-        val page0 = getPage(0)
-
-        pendingRestore?.let { pending ->
-            if (getPage(0) != null) applyRestoreLocked(pending)
-        }
-
-        if (page0 != null) {
-            val pageHeight = getPageSlotHeight(page0)
-            // KMK --> Keep viewport resizing distinct from a decode correcting placeholder geometry.
-            val viewportResized = currentPageViewportWidth?.let {
-                it != width || currentPageViewportHeight != height
-            } == true
-            val previousPageHeight = currentPageHeight
-                ?.takeIf { it > 0f && pageHeight > 0f && pageHeight != it }
-            val wasPinned = shouldHoldDocumentEndAfterPageHeightChange(
-                viewportResized = viewportResized,
-                wasAtDocumentEnd = previousPageHeight != null &&
-                    maxScrollY()?.let { scrollYInternal >= it } == true,
-            )
-            if (previousPageHeight != null) {
-                scrollYInternal = continuousScrollAfterPageHeightChange(
-                    scrollY = scrollYInternal,
-                    previousSlotHeight = previousPageHeight,
-                    newSlotHeight = pageHeight,
-                    viewportResized = viewportResized,
-                )
-            }
-            // KMK <--
-            if (pageHeight > 0f) currentPageHeight = pageHeight
-            // A decode can shorten the document under a position already at its end.
-            clampToDocumentEnd()
-            if (wasPinned) maxScrollY()?.let {
-                if (it >= 0.0 && scrollYInternal < it) scrollYInternal = it
-            }
-        }
-        // KMK --> Sample only after the correction above has seen the previous viewport.
-        currentPageViewportWidth = width
-        currentPageViewportHeight = height
-        // KMK <--
-
-        // After the clamp, which can step the page at 0 back.
-        val y0 = if (page0 != null) (-scrollYInternal + slideOffset).toFloat() else 0f
-
-        val s = safeScale
-
-        // The point both the fast path and TileRenderer's continuous overloads zoom around, so
-        // they agree on where a page belongs.
-        val cameraDocY = anchorDocY - y0 + 0.5f * screenH / s
-
+    // KMK --> Measure the ordinary walks once when they also prove the end clamp is a no-op.
+    private fun walkPages(
+        y0: Float,
+        screenBot: Float,
+        visBot: Float,
+        firstPage: ImagePage?,
+    ): PageWalk {
         val pages = mutableListOf<VisiblePage>()
         // Undecoded ones too: [pages] skips them, and their decode's invalidate must still land.
         val visible = mutableListOf<ImagePage>()
         // Of those, past the screen's bottom: the prefetch margin.
         val margin = mutableListOf<ImagePage>()
-
-        // Visible band in unscaled page space, from page 0's top - see cameraDocY.
         val visTop = 0f
-        val screenBot = screenH / s
-        // +1 tile, matching TileRenderer's prefetch ring, so a boundary tile just past the
-        // viewport has its page already discovered.
-        val visBot = screenBot + tiles.preferredTileSize / s
 
         // Read past, not merely reached - see [onViewport]. The bottom edge alone: a page
         // covering the viewport's top is one being read, and matching it would report it over
@@ -763,7 +727,10 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
             // forward walk appends.
             if (page.isDecoded && contentHeight > 0f) {
                 pages.add(
-                    0, VisiblePage(page, docTopBack, pageHeight, contentHeight, cropFor(page))
+                    0,
+                    VisiblePage(
+                        page, docTopBack, pageHeight, contentHeight, cropFor(page), yTop,
+                    ),
                 )
             }
             // Unsized (composed, pre-measure): skip rather than end the walk, or every later page vanishes.
@@ -773,6 +740,7 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
         // Until the viewport (plus margin) is covered or MAX_VISIBLE_PAGES is reached: zoomed
         // far out, or with short pages, the document-space bound alone would walk on. Purely
         // local - nothing is written back to a page.
+        val forward = mutableListOf<VisiblePage>()
         var y = y0
         var i = 0
         var docTop = anchorDocY
@@ -780,7 +748,7 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
         var hasPrev = false
         var below = 0
         while (y < visBot && i <= MAX_VISIBLE_PAGES) {
-            val page = getPage(i) ?: break
+            val page = (if (i == 0) firstPage ?: getPage(0) else getPage(i)) ?: break
             below = i
             // Anchored to the previous page in this walk, never frozen: an undecoded page's
             // height is a guess, and re-deriving it self-corrects once it decodes.
@@ -788,36 +756,148 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
             hasPrev = true
             val contentHeight = getPageHeight(page)
             val pageHeight = contentHeight + pageGapPx
+            forward.add(
+                VisiblePage(page, docTop, pageHeight, contentHeight, cropFor(page), y),
+            )
 
-            // Walking down, so a later match replaces whatever the backward walk found.
-            if (isScrolledThrough(y, contentHeight)) scrolledThrough = page
-
-            if (y + pageHeight > visTop) {
-                visible.add(page)
-                if (y >= screenBot) margin.add(page)
-                if (page.isDecoded && contentHeight > 0f) {
-                    pages.add(VisiblePage(page, docTop, pageHeight, contentHeight, cropFor(page)))
-                }
-            }
-
-            // Zero height advances nothing and the walk is bounded by MAX_VISIBLE_PAGES: step past, don't stop.
             prevHeight = pageHeight
             y += pageHeight
             i++
         }
 
-        onScreenPages = visible
-        marginPages = margin
-        pagesBelow = below
-        pagesAbove = above
+        // maxScrollY() has no bound to apply in precisely these cases. An incomplete walk is not
+        // proof: it can stop at the prefetch margin, the page cap, or a null neighbour.
+        val maxScrollYIsNull = continuousDocumentEndClampIsNoOp(
+            pageCount = forward.size,
+            contentHeightAt = { forward[it].contentHeight },
+            pageGapPx = pageGapPx,
+            bottomEdge = bandHeight,
+            scrollY = scrollYInternal,
+        )
 
+        for (measured in forward) {
+            val page = measured.page
+            val top = measured.viewportTop
+            val contentHeight = measured.contentHeight
+            val pageHeight = measured.pageHeight
+
+            // Walking down, so a later match replaces whatever the backward walk found.
+            if (isScrolledThrough(top, contentHeight)) scrolledThrough = page
+
+            if (top + pageHeight > visTop) {
+                visible.add(page)
+                if (top >= screenBot) margin.add(page)
+                if (page.isDecoded && contentHeight > 0f) pages.add(measured)
+            }
+        }
+
+        return PageWalk(
+            pages, visible, margin, below, above, scrolledThrough, maxScrollYIsNull,
+        )
+    }
+    // KMK <--
+
+    private fun captureLocked(): ContinuousRenderSnapshot = synchronized(scrollLock) {
+        val screenH = height.toFloat()
+
+        val page0 = getPage(0)
+        // KMK --> The initial page can be reused only if restore did not change the anchor.
+        val hadPendingRestore = pendingRestore != null
+        // KMK <--
+
+        pendingRestore?.let { pending ->
+            if (getPage(0) != null) applyRestoreLocked(pending)
+        }
+
+        // KMK --> A height correction keeps the legacy clamp order exactly.
+        var previousPageHeight: Float? = null
+        var wasPinned = false
+        // KMK <--
+        if (page0 != null) {
+            val pageHeight = getPageSlotHeight(page0)
+            // KMK --> Keep viewport resizing distinct from a decode correcting placeholder geometry.
+            val viewportResized = currentPageViewportWidth?.let {
+                it != width || currentPageViewportHeight != height
+            } == true
+            previousPageHeight = currentPageHeight
+                ?.takeIf { it > 0f && pageHeight > 0f && pageHeight != it }
+            wasPinned = shouldHoldDocumentEndAfterPageHeightChange(
+                viewportResized = viewportResized,
+                wasAtDocumentEnd = previousPageHeight != null &&
+                    maxScrollY()?.let { scrollYInternal >= it } == true,
+            )
+            if (previousPageHeight != null) {
+                scrollYInternal = continuousScrollAfterPageHeightChange(
+                    scrollY = scrollYInternal,
+                    previousSlotHeight = previousPageHeight!!,
+                    newSlotHeight = pageHeight,
+                    viewportResized = viewportResized,
+                )
+            }
+            // KMK <--
+            if (pageHeight > 0f) currentPageHeight = pageHeight
+        }
+
+        val s = safeScale
+        val screenBot = screenH / s
+        // +1 tile, matching TileRenderer's prefetch ring, so a boundary tile just past the
+        // viewport has its page already discovered.
+        val visBot = screenBot + tiles.preferredTileSize / s
+
+        // KMK --> Speculate only without a current-page height correction. If the same forward
+        // measurements cannot prove maxScrollY() null, discard them and run the legacy clamp and
+        // walks. This also covers another page shrinking at the document end.
+        var y0 = if (page0 != null) (-scrollYInternal + slideOffset).toFloat() else 0f
+        var cameraDocY = anchorDocY - y0 + 0.5f * screenH / s
+        var walk = if (page0 == null || previousPageHeight == null) {
+            walkPages(
+                y0,
+                screenBot,
+                visBot,
+                page0.takeIf { !hadPendingRestore },
+            )
+        } else {
+            null
+        }
+
+        if (page0 != null && walk?.maxScrollYIsNull != true) {
+            // A decode can shorten the document under a position already at its end.
+            clampToDocumentEnd()
+            if (wasPinned) maxScrollY()?.let {
+                if (it >= 0.0 && scrollYInternal < it) scrollYInternal = it
+            }
+
+            // After the clamp, which can step the page at 0 back.
+            y0 = (-scrollYInternal + slideOffset).toFloat()
+            cameraDocY = anchorDocY - y0 + 0.5f * screenH / s
+            walk = walkPages(y0, screenBot, visBot, firstPage = null)
+        }
+        // KMK <--
+
+        // KMK --> Sample only after the correction above has seen the previous viewport.
+        currentPageViewportWidth = width
+        currentPageViewportHeight = height
+        // KMK <--
+
+        val completedWalk = walk!!
+        onScreenPages = completedWalk.visible
+        marginPages = completedWalk.margin
+        pagesBelow = completedWalk.below
+        pagesAbove = completedWalk.above
+
+        var scrolledThrough = completedWalk.readThrough
         if (scrolledThrough == null) {
             scrolledThrough = getPage(-1)?.takeIf { getPageHeight(it) > 0f }
         }
 
         ContinuousRenderSnapshot(
-            pages, scale, offsetX, cameraDocY, isScaleAnimating || isFlinging, backgroundColor,
-            scrolledThrough
+            completedWalk.pages,
+            scale,
+            offsetX,
+            cameraDocY,
+            isScaleAnimating || isFlinging,
+            backgroundColor,
+            scrolledThrough,
         )
     }
 
@@ -1075,3 +1155,27 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
         }
     }
 }
+
+// KMK --> Pure early-null cases of maxScrollY for an already measured forward walk.
+/**
+ * True only when the measured pages prove `maxScrollY()` would return null: either enough content
+ * remains below the viewport, or an unsized page makes the end unknown. False is not proof of an
+ * end; a truncated walk must still run the ordinary clamp.
+ */
+internal fun continuousDocumentEndClampIsNoOp(
+    pageCount: Int,
+    contentHeightAt: (Int) -> Float,
+    pageGapPx: Float,
+    bottomEdge: Double,
+    scrollY: Double,
+): Boolean {
+    var slotTop = 0.0
+    for (i in 0 until pageCount) {
+        val contentHeight = contentHeightAt(i).toDouble()
+        if (contentHeight <= 0.0) return true
+        if (slotTop + contentHeight - bottomEdge > scrollY) return true
+        slotTop += contentHeight + pageGapPx
+    }
+    return false
+}
+// KMK <--
