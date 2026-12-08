@@ -970,13 +970,16 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                         // KMK <--
                     )
                     if (!covered) {
+                        // KMK --> Compare the ordinary draw's real band with the tile clip.
+                        val fastPageBand = continuousFastPageBand(
+                            anchorY, s.scale, vp.docTop, vp.contentHeight, shiftY,
+                        )
+                        // KMK <--
                         page.forEachImage { image, srcOffsetX, sideScale ->
                             if (image.mipmaps.isEmpty()) return@forEachImage
                             val imageScale = pageScale * s.scale * sideScale
                             val docCenterX =
                                 shiftX + pageScale * (srcOffsetX + sideScale * image.offsetX)
-                            val docCenterY = vp.docTop + 0.5f * vp.contentHeight + shiftY +
-                                    pageScale * sideScale * image.offsetY
                             // A composed page lands where the window draws it - see [composeLeft].
                             val compose = page is ImagePage.Compose
                             val targetX = if (compose) {
@@ -993,7 +996,10 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                                     vp.docTop
                                 ) + 0.5f * imageScale * image.height
                             } else {
-                                anchorY + s.scale * docCenterY
+                                // KMK --> The band owns the page center and crop shift.
+                                fastPageBand.top + 0.5f * s.scale * vp.contentHeight +
+                                    imageScale * image.offsetY
+                                // KMK <--
                             }
                             val (x, y) = solveImagePlacement(
                                 targetX, targetY, imageScale, image, dstW, dstH
@@ -1020,7 +1026,11 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                     // Last, and over this page's content band only - pages tile vertically, so
                     // veiling anything taller fades its neighbours too.
                     if (page.fade < 1f) {
-                        val top = anchorY + s.scale * vp.docTop
+                        // KMK --> Fades use the same page top as the ordinary image draw.
+                        val top = continuousFastPageBand(
+                            anchorY, s.scale, vp.docTop, vp.contentHeight,
+                        ).top
+                        // KMK <--
                         page.drawFade(
                             pass,
                             texture.format,

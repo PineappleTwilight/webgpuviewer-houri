@@ -75,6 +75,10 @@ import ca.mpreg.webgpuviewer.renderer.TileRenderer.Companion.TILE_SIZES
 import ca.mpreg.webgpuviewer.renderer.TileRenderer.Companion.TILE_SIZE_MARGIN
 import ca.mpreg.webgpuviewer.renderer.TileRenderer.Companion.TILE_SIZE_SAMPLES
 import ca.mpreg.webgpuviewer.viewer.ImagePage
+// KMK --> Keep the tile clip comparable with the ordinary continuous page draw.
+import ca.mpreg.webgpuviewer.viewer.ContinuousPageBand
+import ca.mpreg.webgpuviewer.viewer.continuousTilePageBand
+// KMK <--
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -1679,6 +1683,9 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
         pageScale: Float,
         tileSize: Int,
         crop: Rect? = null,
+        // KMK --> Continuous supplies the exact band from its original document-space inputs.
+        continuousPageBand: ContinuousPageBand? = null,
+        // KMK <--
     ): GridPlacement? {
         val ts = tileSize.toFloat()
         // Drawn extent from the page's centre, narrowed to [crop].
@@ -1701,9 +1708,13 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
         val snapX = round(anchorX)
         val snapY = round(anchorY)
         val clipL = snapX - left
-        val clipT = snapY + centerYOffset - top
+        // KMK --> Never reconstruct a continuous top from its center on a long document.
+        val clipT = continuousPageBand?.top ?: (snapY + centerYOffset - top)
+        // KMK <--
         val clipR = snapX + right
-        val clipB = snapY + centerYOffset + bottom
+        // KMK --> The same original-input band owns both ends of the clip.
+        val clipB = continuousPageBand?.bottom ?: (snapY + centerYOffset + bottom)
+        // KMK <--
 
         return GridPlacement(
             ts, snapX, snapY, clipL, clipT, clipR, clipB, wantL, wantR, wantT, wantB
@@ -1761,9 +1772,15 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
     }
 
     /** As [PagedAnchor], for the continuous overloads; also carries [centerYOffset]. */
+    // KMK --> Carry the exact clip shared with the ordinary continuous image draw.
     private class ContinuousAnchor(
-        val pageScale: Float, val anchorX: Float, val anchorY: Float, val centerYOffset: Float
+        val pageScale: Float,
+        val anchorX: Float,
+        val anchorY: Float,
+        val centerYOffset: Float,
+        val pageBand: ContinuousPageBand,
     )
+    // KMK <--
 
     private fun continuousAnchor(
         page: ImagePage.ImageSingle,
@@ -1797,7 +1814,15 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
             dstHeight / 2f - scale * cameraDocY + scale * WebGpuRenderer.offsetY * dstHeight
         // The caller's measured height, never one derived here - the two must agree exactly.
         val centerYOffset = scale * (docTop + pageHeight / 2f + shiftY)
-        return ContinuousAnchor(pageScale, anchorX, anchorY, centerYOffset)
+        // KMK --> Keep the original docTop/contentHeight; center arithmetic loses low bits.
+        return ContinuousAnchor(
+            pageScale,
+            anchorX,
+            anchorY,
+            centerYOffset,
+            continuousTilePageBand(anchorY, scale, docTop, pageHeight, shiftY),
+        )
+        // KMK <--
     }
 
     /**
@@ -2051,6 +2076,9 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
             applyRetainWindow = false,
             useStencilMask = true,
             crop = crop,
+            // KMK --> The exact document-space band, not a center-derived approximation.
+            continuousPageBand = a.pageBand,
+            // KMK <--
         )
     }
 
@@ -2075,6 +2103,9 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
         applyRetainWindow: Boolean,
         useStencilMask: Boolean = false,
         crop: Rect? = null,
+        // KMK --> Continuous's exact page clip; null keeps the paged center-based path.
+        continuousPageBand: ContinuousPageBand? = null,
+        // KMK <--
         liveAnchorX: Float = anchorX,
         liveAnchorY: Float = anchorY,
         livePageScale: Float = pageScale,
@@ -2125,10 +2156,12 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
         // doc for why that's safe. generate() has no other way to reach this value.
         st.centerYOffset = centerYOffset
 
-        val gp =
-            gridPlacement(
-                page, dstWidth, dstHeight, anchorX, anchorY, centerYOffset, pageScale, st.tileSize, crop
-            )
+        // KMK --> Use the same original-input band as the fast path.
+        val gp = gridPlacement(
+            page, dstWidth, dstHeight, anchorX, anchorY, centerYOffset, pageScale, st.tileSize, crop,
+            continuousPageBand,
+        )
+        // KMK <--
         if (gp == null) {
             st.pending.clear()
             return false
@@ -2179,12 +2212,15 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
             // Their stencil test needs the attachment. At the live placement, not a pinned grid's:
             // nothing else draws the page where it is.
             if (useStencilMask) {
+                // KMK --> Stale tiles are clipped to the identical live page band too.
                 val live = if (livePageScale == pageScale && liveAnchorX == anchorX &&
                     liveAnchorY == anchorY
                 ) gp else gridPlacement(
                     page, dstWidth, dstHeight, liveAnchorX, liveAnchorY, centerYOffset,
-                    livePageScale, st.tileSize, crop
+                    livePageScale, st.tileSize, crop,
+                    continuousPageBand,
                 )
+                // KMK <--
                 if (live != null) drawStale(pass, format, st, live, livePageScale)
             }
         }
