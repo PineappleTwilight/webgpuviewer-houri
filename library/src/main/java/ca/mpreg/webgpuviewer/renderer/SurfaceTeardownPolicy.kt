@@ -33,3 +33,16 @@ internal class SurfaceTeardownPolicy {
  */
 internal fun shouldDrainSurface(isOnRenderThread: Boolean, frameInFlight: Boolean): Boolean =
     !isOnRenderThread && frameInFlight
+
+/**
+ * A lost device's GPUSurface has no safe native method left, including close(). Detach its Kotlin
+ * reference without crossing JNI; an ordinary surface recreation still closes the old surface.
+ */
+internal inline fun closeSurfaceForRecovery(deviceLost: Boolean, close: () -> Unit) {
+    if (deviceLost) return
+    try {
+        close()
+    } catch (_: Throwable) {
+        // Surface teardown is best-effort, but a native crash is not catchable; see the lost gate.
+    }
+}

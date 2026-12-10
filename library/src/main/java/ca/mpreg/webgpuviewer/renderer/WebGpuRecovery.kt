@@ -286,9 +286,8 @@ internal class WebGpuRecovery(private val renderer: WebGpuRenderer) {
         val previous = renderer.surface
         renderer.surface = null
         renderer.configuredFormat = 0
-        try {
+        closeSurfaceForRecovery(WebGpuRenderer.deviceLost) {
             previous?.close()
-        } catch (_: Throwable) {
         }
         if (renderer.window != 0L) {
             NativeWindow.release(renderer.window)

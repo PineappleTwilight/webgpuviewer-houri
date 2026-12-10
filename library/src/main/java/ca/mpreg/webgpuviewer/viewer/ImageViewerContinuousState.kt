@@ -797,24 +797,30 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
     }
     // KMK <--
 
+    // KMK --> Capture the shared measured walk before publishing the render snapshot.
     private fun captureLocked(): ContinuousRenderSnapshot = synchronized(scrollLock) {
         val screenH = height.toFloat()
 
         val page0 = getPage(0)
+        // KMK <--
         // KMK --> The initial page can be reused only if restore did not change the anchor.
         val hadPendingRestore = pendingRestore != null
         // KMK <--
 
+        // KMK --> Apply a pending restore before selecting the initial page.
         pendingRestore?.let { pending ->
             if (getPage(0) != null) applyRestoreLocked(pending)
         }
+        // KMK <--
 
         // KMK --> A height correction keeps the legacy clamp order exactly.
         var previousPageHeight: Float? = null
         var wasPinned = false
         // KMK <--
+        // KMK --> Read the current page height before choosing the walk.
         if (page0 != null) {
             val pageHeight = getPageSlotHeight(page0)
+            // KMK <--
             // KMK --> Keep viewport resizing distinct from a decode correcting placeholder geometry.
             val viewportResized = currentPageViewportWidth?.let {
                 it != width || currentPageViewportHeight != height
@@ -835,6 +841,7 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                 )
             }
             // KMK <--
+            // KMK --> Retain the measured height and derive the visible walk bounds.
             if (pageHeight > 0f) currentPageHeight = pageHeight
         }
 
@@ -843,6 +850,7 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
         // +1 tile, matching TileRenderer's prefetch ring, so a boundary tile just past the
         // viewport has its page already discovered.
         val visBot = screenBot + tiles.preferredTileSize / s
+        // KMK <--
 
         // KMK --> Speculate only without a current-page height correction. If the same forward
         // measurements cannot prove maxScrollY() null, discard them and run the legacy clamp and
@@ -879,6 +887,7 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
         currentPageViewportHeight = height
         // KMK <--
 
+        // KMK --> Publish the one completed walk and its read-through result.
         val completedWalk = walk!!
         onScreenPages = completedWalk.visible
         marginPages = completedWalk.margin
@@ -900,6 +909,7 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
             scrolledThrough,
         )
     }
+    // KMK <--
 
     /**
      * [page]'s live top-left in screen pixels and screen pixels per page pixel; null beyond

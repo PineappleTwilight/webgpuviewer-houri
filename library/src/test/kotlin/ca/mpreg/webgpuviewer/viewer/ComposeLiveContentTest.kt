@@ -20,9 +20,12 @@ class ComposeLiveContentTest {
     }
 
     @Test
-    fun liveComposeTracksMotionWithoutCapture() {
+    fun liveComposeCapturesFallbackOnlyUntilWindowPresents() {
         assertSame(placement, composeWindowPlacement(live, placement, stillPasses = 0))
-        assertFalse(shouldCaptureComposePage(live))
+        assertTrue(shouldCaptureComposePage(live, liveWindowPresented = false))
+        assertFalse(liveWindowPresentationReady(warmup = 1))
+        assertTrue(liveWindowPresentationReady(warmup = 0))
+        assertFalse(shouldCaptureComposePage(live, liveWindowPresented = true))
     }
 
     @Test

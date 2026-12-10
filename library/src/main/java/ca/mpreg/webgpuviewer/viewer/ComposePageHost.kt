@@ -391,6 +391,10 @@ internal class ComposePageHost(context: Context) : FrameLayout(context) {
             }
             // Placed by its own transform - see [PageRenderer.placeView].
             drawChild(canvas, renderer.view, drawingTime)
+            // KMK --> Only a real child draw proves the live path presented anything. Until then,
+            // the page keeps its captured fallback so a missed window pass cannot stay black.
+            renderer.noteLiveWindowPresented()
+            // KMK <--
             canvas.restoreToCount(saved)
         }
         // Only once drawn: until then the surface's frame is all there is.
@@ -534,6 +538,24 @@ internal class ComposePageHost(context: Context) : FrameLayout(context) {
 
         /** Where the window is drawing this page, or null while the render pass has it. */
         var placement: PagePlacement? = null
+            // KMK --> A new placement must prove itself before capture stops again.
+            set(value) {
+                field = value
+                if (value == null) liveWindowPresented = false
+            }
+            // KMK <--
+
+        // KMK --> Track the first real live-window draw independently per renderer.
+        /** Whether [ComposePageHost.dispatchDraw] really drew this renderer's live content. */
+        var liveWindowPresented = false
+            private set
+
+        fun noteLiveWindowPresented() {
+            // The warmup exists because the first compositions can be blank. Do not discard the
+            // fallback until that same warmup has elapsed on the live path too.
+            if (liveWindowPresentationReady(warmup)) liveWindowPresented = true
+        }
+        // KMK <--
 
         /** Where the last pass found this page, carried or not - see [continuousPlacement]. */
         var lastSeen: PagePlacement? = null
@@ -611,8 +633,9 @@ internal class ComposePageHost(context: Context) : FrameLayout(context) {
          */
         fun needsEveryFrame(): Boolean {
             if (released) return false
-            // KMK --> An off-screen live loader costs no frame work or bitmap capture.
-            if (page.usesLiveWindow) return placement != null || page.isOnScreen
+            // KMK --> Presented live chrome needs no capture work; an unpresented one keeps the
+            // ordinary warmup/snapshot rules so the surface always has a fallback to draw.
+            if (page.usesLiveWindow && liveWindowPresented) return placement != null || page.isOnScreen
             // KMK <--
             if (placement != null) return true
             if (gaveUp) return false
@@ -650,9 +673,11 @@ internal class ComposePageHost(context: Context) : FrameLayout(context) {
                 failures = 0
             }
 
-            // KMK --> The window draws live chrome directly; skip bitmap allocation and texture upload.
-            if (!shouldCaptureComposePage(page)) {
+            // KMK --> Once the window has really drawn live chrome, skip further bitmap work.
+            // Before that first draw, capture a fallback for the surface instead of showing black.
+            if (!shouldCaptureComposePage(page, liveWindowPresented)) {
                 layoutContent()
+                dropScratch()
                 dirty = false
                 return
             }
@@ -938,8 +963,14 @@ internal fun composeWindowPlacement(
     requiredStillPasses: Int = 3,
 ): PagePlacement? = seen.takeIf { page.usesLiveWindow || stillPasses >= requiredStillPasses }
 
-/** Live window content has no snapshot to allocate, draw, copy or upload. */
-internal fun shouldCaptureComposePage(page: ImagePage.Compose): Boolean = !page.usesLiveWindow
+/** Early composition draws are still warmup, not proof that usable live content reached the window. */
+internal fun liveWindowPresentationReady(warmup: Int): Boolean = warmup <= 0
+
+/** Live content captures a fallback until the window proves it drew, then skips bitmap work. */
+internal fun shouldCaptureComposePage(
+    page: ImagePage.Compose,
+    liveWindowPresented: Boolean = false,
+): Boolean = !page.usesLiveWindow || !liveWindowPresented
 // KMK <--
 
 /** Where a carried page sits on the surface: its top-left, and screen pixels per page pixel. */
