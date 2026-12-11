@@ -323,7 +323,10 @@ open class ImageViewerState(var isVertical: Boolean = false, var isReversed: Boo
             try {
                 Animatable(direction.toFloat()).animateTo(
                     0f, animationSpec = spring(
-                        stiffness = Spring.StiffnessMediumLow, visibilityThreshold = 0.002f
+                        // KMK --> Settle page turns below one physical pixel.
+                        stiffness = Spring.StiffnessMediumLow,
+                        visibilityThreshold = PageTurnMotion.OFFSET_VISIBILITY_THRESHOLD,
+                        // KMK <--
                     )
                 ) {
                     setPageOffsetDirect(value)

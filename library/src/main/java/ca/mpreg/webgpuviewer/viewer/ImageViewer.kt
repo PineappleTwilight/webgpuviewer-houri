@@ -509,8 +509,10 @@ fun ImageViewer(
                                 target,
                                 initialVelocity = initialVelocity,
                                 animationSpec = spring(
+                                    // KMK --> Settle page turns below one physical pixel.
                                     stiffness = Spring.StiffnessMediumLow,
-                                    visibilityThreshold = 0.002f
+                                    visibilityThreshold = PageTurnMotion.OFFSET_VISIBILITY_THRESHOLD,
+                                    // KMK <--
                                 )
                             ) {
                                 state.pageOffset = value

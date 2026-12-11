@@ -49,6 +49,13 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    // KMK --> The mixed JUnit 4/Jupiter policy suite initializes Android Log stubs.
+    testOptions {
+        unitTests.all { it.useJUnitPlatform() }
+        unitTests.isReturnDefaultValues = true
+    }
+    // KMK <--
 }
 
 dependencies {
@@ -62,7 +69,12 @@ dependencies {
     implementation(libs.androidx.savedstate)
 
     api(libs.androidx.webgpu)
+    // KMK --> Run both the upstream JUnit 4 and fork JUnit Jupiter policy tests.
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.junit.jupiter:junit-jupiter:6.1.3")
+    testRuntimeOnly("org.junit.vintage:junit-vintage-engine:6.1.3")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+    // KMK <--
     testImplementation(libs.androidx.webgpu)
 }
 
