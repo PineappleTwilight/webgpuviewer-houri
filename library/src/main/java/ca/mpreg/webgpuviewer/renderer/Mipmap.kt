@@ -172,7 +172,11 @@ class Mipmap(
             GPUTextureDescriptor(
                 size = GPUExtent3D(alignedWidth(w), h),
                 format = format,
-                usage = TextureUsage.TextureBinding or TextureUsage.CopyDst or TextureUsage.RenderAttachment,
+                // KMK --> CopySrc serves the one-shot RenderProbe readback; without it the probe's
+                // copy is a validation error that drops the whole frame.
+                usage = TextureUsage.TextureBinding or TextureUsage.CopyDst or
+                    TextureUsage.RenderAttachment or TextureUsage.CopySrc,
+                // KMK <--
             )
         )
         ErrorScopes.pop(device) { onOutOfMemory() }
@@ -236,7 +240,10 @@ class Mipmap(
                         // Aligned, for [writeSpan]: up to three padding columns, never read.
                         size = GPUExtent3D(alignedWidth(tileWidth), tileHeight),
                         format = format,
-                        usage = TextureUsage.TextureBinding or TextureUsage.CopyDst or TextureUsage.RenderAttachment,
+                        // KMK --> CopySrc for the RenderProbe readback, as in allocate().
+                        usage = TextureUsage.TextureBinding or TextureUsage.CopyDst or
+                            TextureUsage.RenderAttachment or TextureUsage.CopySrc,
+                        // KMK <--
                     )
                 )
                 textures.add(texture)
@@ -312,7 +319,10 @@ class Mipmap(
             GPUTextureDescriptor(
                 size = GPUExtent3D(alignedWidth(width), height),
                 format = format,
-                usage = TextureUsage.TextureBinding or TextureUsage.CopyDst or TextureUsage.RenderAttachment or TextureUsage.StorageBinding,
+                // KMK --> CopySrc for the RenderProbe readback, as in allocate().
+                usage = TextureUsage.TextureBinding or TextureUsage.CopyDst or TextureUsage.RenderAttachment or
+                    TextureUsage.StorageBinding or TextureUsage.CopySrc,
+                // KMK <--
             )
         )
 
