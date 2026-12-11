@@ -868,13 +868,16 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                 wasAtDocumentEnd = previousPageHeight != null &&
                     maxScrollY()?.let { scrollYInternal >= it } == true,
             )
-            if (previousPageHeight != null) {
+            if (previousPageHeight != null && !isPanning && !isFlinging) {
+                // KMK --> A correction must not move the strip under the finger; it lands on the
+                // first settled frame instead.
                 scrollYInternal = continuousScrollAfterPageHeightChange(
                     scrollY = scrollYInternal,
                     previousSlotHeight = previousPageHeight!!,
                     newSlotHeight = pageHeight,
                     viewportResized = viewportResized,
                 )
+                // KMK <--
             }
             // KMK <--
             // KMK --> Retain the measured height and derive the visible walk bounds.
@@ -905,8 +908,11 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
         }
 
         if (page0 != null && walk?.maxScrollYIsNull != true) {
+            // KMK --> Deferred while a gesture owns the scroll: clamping mid-drag is the
+            // stick-then-jump the reader sees on loading chapters. The settled frame applies it.
+            if (!isPanning && !isFlinging) clampToDocumentEnd()
+            // KMK <--
             // A decode can shorten the document under a position already at its end.
-            clampToDocumentEnd()
             if (wasPinned) maxScrollY()?.let {
                 if (it >= 0.0 && scrollYInternal < it) scrollYInternal = it
             }
