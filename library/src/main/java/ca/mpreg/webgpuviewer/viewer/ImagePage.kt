@@ -1758,6 +1758,19 @@ open class ImagePage {
     var fade: Float = 1f
         private set
 
+    // KMK --> Entry animation progress (0..1) for the continuous strip.
+    @Volatile
+    var entryProgress: Float = 1f
+
+    @Volatile
+    internal var entryStartedAtNanos: Long = 0L
+
+    /** Drives the existing fade veil from the entry animation instead of a fade clock. */
+    internal fun setEntryAlpha(alpha: Float) {
+        fade = alpha.coerceIn(0f, 1f)
+    }
+    // KMK <--
+
     /** No placeholder, faded in and still alive: nothing about it will change by itself. */
     internal open val isSettled: Boolean
         get() = !isPlaceholder && fade >= 1f && !destroyed

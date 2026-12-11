@@ -1,6 +1,8 @@
 package ca.mpreg.webgpuviewer.viewer
 
+// KMK -->
 import android.view.Choreographer
+// KMK <--
 import android.view.animation.AnimationUtils
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.DecayAnimation
@@ -357,6 +359,7 @@ fun ImageViewerContinuous(
 
                     var canceled = false
                     state.isPanning = true
+                    // KMK -->
                     // Coalesce the drag's scroll onto the frame clock: touch events arrive faster
                     // than the surface renders, and applying each one advanced the strip in uneven
                     // steps. The fling is already time-based; this gives the drag the same clock.
@@ -383,6 +386,7 @@ fun ImageViewerContinuous(
                         flushPosted = true
                         choreographer.postFrameCallback(flushFrame)
                     }
+                    // KMK <--
                     try {
                         do {
                             val event = awaitPointerEvent()
@@ -444,6 +448,7 @@ fun ImageViewerContinuous(
                                         state.scrollBy(-cy * diff * state.height)
                                     }
 
+                                    // KMK -->
                                     if (single) {
                                         // Applied once per frame by [flushPendingPan].
                                         pendingPanX += pan.x
@@ -454,17 +459,20 @@ fun ImageViewerContinuous(
                                         state.scrollBy(-pan.y / state.scale)
                                         state.invalidate()
                                     }
+                                    // KMK <--
                                     event.changes.forEach { if (it.positionChanged()) it.consume() }
                                 }
                             }
                         } while (!canceled && event.changes.any { it.pressed })
                     } finally {
+                        // KMK -->
                         // The last few pixels land before the fling reads the position.
                         choreographer.removeFrameCallback(flushFrame)
                         flushPosted = false
                         flushPendingPan()
                         // A later fling must not inherit distance parked by an unmeasured page.
                         state.clearPendingDragScroll()
+                        // KMK <--
                         state.isScaleAnimating = false
                         state.isPanning = false
                         state.invalidate()

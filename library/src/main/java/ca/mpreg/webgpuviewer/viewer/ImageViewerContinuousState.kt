@@ -12,6 +12,9 @@ import ca.mpreg.webgpuviewer.closeTo
 import ca.mpreg.webgpuviewer.draw.Draw
 import ca.mpreg.webgpuviewer.draw.clear
 import ca.mpreg.webgpuviewer.renderer.Image
+// KMK -->
+import ca.mpreg.webgpuviewer.renderer.Hdr
+// KMK <--
 import ca.mpreg.webgpuviewer.renderer.RenderPage
 import ca.mpreg.webgpuviewer.renderer.WebGpuRenderer
 // KMK --> Live Compose placement must use the same content-width scale as GPU capture.
@@ -117,6 +120,7 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
     private var scrollYInternal: Double = 0.0
     private var anchorDocYInternal: Double = 0.0
 
+    // KMK -->
     /**
      * Drag distance parked by an unmeasured current page, replayed by the next [scrollBy] once it
      * measures. Cleared at gesture end by [clearPendingDragScroll], so a later fling or zoom cannot
@@ -128,6 +132,7 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
     fun clearPendingDragScroll() {
         synchronized(scrollLock) { pendingDragScroll = 0.0 }
     }
+    // KMK <--
 
     val scrollY: Float get() = synchronized(scrollLock) { scrollYInternal.toFloat() }
 
@@ -183,6 +188,16 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
      * Cut each page to its measured trim: the trim fills the width, its slot is the trim's
      * height, and nothing outside it draws. Unlike the paged viewer, no zoom is involved.
      */
+    // KMK -->
+    /** How a page enters the strip: none, connected tile, fade, grow or side slide. */
+    var entryAnimation: PageEntryAnimation = PageEntryAnimation.CONNECTED_TILE
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+    // KMK <--
+
     var cropBorders: Boolean = false
         set(value) {
             if (field == value) return
@@ -332,10 +347,9 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                 when (continuousForwardPageAction(scrollYInternal, contentHeight, pageHeight)) {
                     ContinuousForwardPageAction.HOLD_POSITION -> break
                     ContinuousForwardPageAction.WAIT_FOR_SIZE -> {
-                        // KMK --> Park the drag instead of discarding it: the next call replays it
+                        // Park the drag instead of discarding it: the next call replays it
                         // once the page measures, so the finger's distance is not lost mid-drag.
                         if (scrollYInternal.isSane()) pendingDragScroll = scrollYInternal
-                        // KMK <--
                         // No latent remainder: it would jump when the real height arrives.
                         scrollYInternal = 0.0
                         break
@@ -1019,6 +1033,23 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
     ) {
         val s = snapshot as ContinuousRenderSnapshot
         tiles.newFrame()
+        // KMK --> Entry animations are time-based and keep asking for frames until settled.
+        if (pageEntryAnimates(entryAnimation)) {
+            val now = System.nanoTime()
+            var animating = false
+            s.pages.forEach { vp ->
+                val page = vp.page
+                if (page.entryStartedAtNanos == 0L) page.entryStartedAtNanos = now
+                val elapsedMs = (now - page.entryStartedAtNanos) / 1_000_000L
+                page.entryProgress = pageEntryProgress(elapsedMs)
+                page.setEntryAlpha(pageEntryFrame(entryAnimation, page.entryProgress).alpha)
+                if (page.entryProgress < 1f) animating = true
+            }
+            if (animating) Hdr.requestFrame?.invoke()
+        } else {
+            s.pages.forEach { it.page.setEntryAlpha(1f) }
+        }
+        // KMK <--
         // KMK --> Match the shared pass's attachment state, including cache-free rendering.
         val pagePipeline = continuousPagePipeline(tiles.enabled)
         // KMK <--
@@ -1064,6 +1095,12 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                     val shiftY = crop?.let { pageScale * (page.height / 2f - it.exactCenterY()) }
                         ?: 0f
 
+                    // KMK --> Entry animation: scale around the slot and slide up into place.
+                    // Tiles stay off during it so both paths share one transform.
+                    val entry = pageEntryFrame(entryAnimation, page.entryProgress)
+                    val entryActive = entry.alpha < 1f || entry.offsetY != 0f || entry.scale != 1f
+                    val entryShiftY = entry.offsetY * s.scale * vp.contentHeight
+                    // KMK <--
                     // Tiles first, marking the stencil; the sampler below shades only what is
                     // left, and nothing once the draw reports full coverage.
                     val covered = tiles.draw(
@@ -1081,7 +1118,9 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                         contentWidth,
                         // KMK <--
                     )
-                    if (!covered) {
+                    // KMK --> Entry animation draws through the sampler only.
+                    if (!covered || entryActive) {
+                    // KMK <--
                         // KMK --> Compare the ordinary draw's real band with the tile clip.
                         val fastPageBand = continuousFastPageBand(
                             anchorY, s.scale, vp.docTop, vp.contentHeight, shiftY,
@@ -1089,7 +1128,9 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                         // KMK <--
                         page.forEachImage { image, srcOffsetX, sideScale ->
                             if (image.mipmaps.isEmpty()) return@forEachImage
-                            val imageScale = pageScale * s.scale * sideScale
+                            // KMK --> Entry animation scales around the slot.
+                            val imageScale = pageScale * s.scale * sideScale * entry.scale
+                            // KMK <--
                             val docCenterX =
                                 shiftX + pageScale * (srcOffsetX + sideScale * image.offsetX)
                             // A composed page lands where the window draws it - see [composeLeft].
@@ -1102,15 +1143,17 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                                 anchorX + s.scale * docCenterX
                             }
                             val targetY = if (compose) {
+                                // KMK --> Entry animation shifts the composed page too.
                                 composeTop(
                                     anchorY,
                                     s.scale,
                                     vp.docTop
-                                ) + 0.5f * imageScale * image.height
+                                ) + 0.5f * imageScale * image.height + entryShiftY
+                                // KMK <--
                             } else {
                                 // KMK --> The band owns the page center and crop shift.
                                 fastPageBand.top + 0.5f * s.scale * vp.contentHeight +
-                                    imageScale * image.offsetY
+                                    imageScale * image.offsetY + entryShiftY
                                 // KMK <--
                             }
                             val (x, y) = solveImagePlacement(
