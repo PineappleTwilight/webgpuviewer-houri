@@ -33,4 +33,16 @@ class ComposeLiveContentTest {
         assertNull(composeWindowPlacement(live, null, stillPasses = 20))
         assertTrue(shouldCaptureComposePage(captured))
     }
+
+    @Test
+    fun liveChromeIsPlacedByItsOwnGeometry() {
+        // Intersecting the viewport is enough; the render walk need not list a loading page.
+        assertTrue(livePlacementVisible(top = -100f, drawnHeight = 400f, viewportHeight = 1000f))
+        assertTrue(livePlacementVisible(top = 900f, drawnHeight = 400f, viewportHeight = 1000f))
+        // Entirely above or below the viewport is not placed.
+        assertFalse(livePlacementVisible(top = -500f, drawnHeight = 400f, viewportHeight = 1000f))
+        assertFalse(livePlacementVisible(top = 1000f, drawnHeight = 400f, viewportHeight = 1000f))
+        // An unmeasured page has nothing to draw.
+        assertFalse(livePlacementVisible(top = 0f, drawnHeight = 0f, viewportHeight = 1000f))
+    }
 }

@@ -293,7 +293,21 @@ internal class ComposePageHost(context: Context) : FrameLayout(context) {
         renderer: PageRenderer,
     ): PagePlacement? {
         val page = renderer.page
-        val seen = if (page.isOnScreen && page.height > 0) state.screenPlacement(page) else null
+        // KMK --> A live-window page is visible by its own geometry. The render walk's on-screen
+        // list answers for pages the surface draws, and a loading placeholder is not one of them,
+        // so gating live chrome on it kept the loading animation off screen entirely.
+        val placement = if (page.height > 0) state.screenPlacement(page) else null
+        val seen = when {
+            placement == null -> null
+            page.usesLiveWindow && livePlacementVisible(
+                top = placement.top,
+                drawnHeight = page.height * placement.scale,
+                viewportHeight = state.height.toFloat(),
+            ) -> placement
+            page.isOnScreen -> placement
+            else -> null
+        }
+        // KMK <--
         renderer.stillPasses = if (seen != null && seen == renderer.lastSeen) {
             renderer.stillPasses + 1
         } else {
@@ -965,6 +979,10 @@ internal fun composeWindowPlacement(
 
 /** Early composition draws are still warmup, not proof that usable live content reached the window. */
 internal fun liveWindowPresentationReady(warmup: Int): Boolean = warmup <= 0
+
+/** Whether a live-window page's drawn rect intersects the viewport, so its chrome must be placed. */
+internal fun livePlacementVisible(top: Float, drawnHeight: Float, viewportHeight: Float): Boolean =
+    drawnHeight > 0f && top + drawnHeight > 0f && top < viewportHeight
 
 /** Live content captures a fallback until the window proves it drew, then skips bitmap work. */
 internal fun shouldCaptureComposePage(
