@@ -117,6 +117,18 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
     private var scrollYInternal: Double = 0.0
     private var anchorDocYInternal: Double = 0.0
 
+    /**
+     * Drag distance parked by an unmeasured current page, replayed by the next [scrollBy] once it
+     * measures. Cleared at gesture end by [clearPendingDragScroll], so a later fling or zoom cannot
+     * inherit it.
+     */
+    private var pendingDragScroll: Double = 0.0
+
+    /** Drops parked drag distance at gesture end. */
+    fun clearPendingDragScroll() {
+        synchronized(scrollLock) { pendingDragScroll = 0.0 }
+    }
+
     val scrollY: Float get() = synchronized(scrollLock) { scrollYInternal.toFloat() }
 
     /**
@@ -276,6 +288,12 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
             slideOffset = 0f
 
             scrollYInternal += deltaPixels.toDouble()
+            // KMK --> Replay what an unmeasured page held back, now that it may have a size.
+            if (pendingDragScroll != 0.0) {
+                scrollYInternal += pendingDragScroll
+                pendingDragScroll = 0.0
+            }
+            // KMK <--
 
             // Backwards, above the current page top.
             var guard = 0
@@ -314,6 +332,10 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                 when (continuousForwardPageAction(scrollYInternal, contentHeight, pageHeight)) {
                     ContinuousForwardPageAction.HOLD_POSITION -> break
                     ContinuousForwardPageAction.WAIT_FOR_SIZE -> {
+                        // KMK --> Park the drag instead of discarding it: the next call replays it
+                        // once the page measures, so the finger's distance is not lost mid-drag.
+                        if (scrollYInternal.isSane()) pendingDragScroll = scrollYInternal
+                        // KMK <--
                         // No latent remainder: it would jump when the real height arrives.
                         scrollYInternal = 0.0
                         break

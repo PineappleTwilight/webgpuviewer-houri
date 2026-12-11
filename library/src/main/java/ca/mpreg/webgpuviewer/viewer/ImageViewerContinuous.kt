@@ -1,5 +1,6 @@
 package ca.mpreg.webgpuviewer.viewer
 
+import android.view.Choreographer
 import android.view.animation.AnimationUtils
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.DecayAnimation
@@ -356,6 +357,32 @@ fun ImageViewerContinuous(
 
                     var canceled = false
                     state.isPanning = true
+                    // Coalesce the drag's scroll onto the frame clock: touch events arrive faster
+                    // than the surface renders, and applying each one advanced the strip in uneven
+                    // steps. The fling is already time-based; this gives the drag the same clock.
+                    val choreographer = Choreographer.getInstance()
+                    var pendingPanX = 0f
+                    var pendingPanY = 0f
+                    var flushPosted = false
+                    fun flushPendingPan() {
+                        flushPosted = false
+                        val dx = pendingPanX
+                        val dy = pendingPanY
+                        pendingPanX = 0f
+                        pendingPanY = 0f
+                        if (dx == 0f && dy == 0f) return
+                        val maxOffsetX = max(0f, (state.scale - 1f) / (2f * state.scale))
+                        state.offsetX =
+                            (state.offsetX + dx / state.width / state.scale).fastCoerceIn(-maxOffsetX, maxOffsetX)
+                        state.scrollBy(-dy / state.scale)
+                        state.invalidate()
+                    }
+                    val flushFrame = Choreographer.FrameCallback { flushPendingPan() }
+                    fun postFlush() {
+                        if (flushPosted) return
+                        flushPosted = true
+                        choreographer.postFrameCallback(flushFrame)
+                    }
                     try {
                         do {
                             val event = awaitPointerEvent()
@@ -418,22 +445,26 @@ fun ImageViewerContinuous(
                                     }
 
                                     if (single) {
-                                        val maxOffsetX =
-                                            max(0f, (state.scale - 1f) / (2f * state.scale))
-                                        state.offsetX =
-                                            (state.offsetX + pan.x / state.width / state.scale).fastCoerceIn(
-                                                -maxOffsetX, maxOffsetX
-                                            )
+                                        // Applied once per frame by [flushPendingPan].
+                                        pendingPanX += pan.x
+                                        pendingPanY += pan.y
+                                        postFlush()
                                     } else {
                                         state.offsetX += pan.x / state.width / state.scale
+                                        state.scrollBy(-pan.y / state.scale)
+                                        state.invalidate()
                                     }
-                                    state.scrollBy(-pan.y / state.scale)
-                                    state.invalidate()
                                     event.changes.forEach { if (it.positionChanged()) it.consume() }
                                 }
                             }
                         } while (!canceled && event.changes.any { it.pressed })
                     } finally {
+                        // The last few pixels land before the fling reads the position.
+                        choreographer.removeFrameCallback(flushFrame)
+                        flushPosted = false
+                        flushPendingPan()
+                        // A later fling must not inherit distance parked by an unmeasured page.
+                        state.clearPendingDragScroll()
                         state.isScaleAnimating = false
                         state.isPanning = false
                         state.invalidate()
