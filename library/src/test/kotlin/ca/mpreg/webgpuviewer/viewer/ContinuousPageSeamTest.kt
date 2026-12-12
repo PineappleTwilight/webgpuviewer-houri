@@ -62,6 +62,41 @@ class ContinuousPageSeamTest {
     }
 
     @Test
+    fun entryFadeBandSharesTheAnimatedPagesGeometry() {
+        val settled = ContinuousPageBand(top = 100f, bottom = 300f)
+        val entering = continuousEntryPageBand(settled, scale = 0.5f, offsetY = 20f)
+
+        assertEquals(170f, entering.top, 0.001f)
+        assertEquals(270f, entering.bottom, 0.001f)
+        assertEquals(220f, (entering.top + entering.bottom) * 0.5f, 0.001f)
+
+        val home = continuousEntryPageBand(settled, scale = 1f, offsetY = 0f)
+        assertEquals(settled, home)
+    }
+
+    @Test
+    fun anAnimatedEntryNeverDrawsStaticTilesUnderneathItself() {
+        val entering = continuousPageDrawPlan(tilesCovered = true, entryActive = true)
+        assertEquals(false, entering.drawTiles)
+        assertEquals(true, entering.drawFast)
+
+        val enteringUncached = continuousPageDrawPlan(tilesCovered = false, entryActive = true)
+        assertEquals(false, enteringUncached.drawTiles)
+        assertEquals(true, enteringUncached.drawFast)
+    }
+
+    @Test
+    fun aSettledPageKeepsTheOrdinaryTileCoveragePath() {
+        val covered = continuousPageDrawPlan(tilesCovered = true, entryActive = false)
+        assertEquals(true, covered.drawTiles)
+        assertEquals(false, covered.drawFast)
+
+        val uncovered = continuousPageDrawPlan(tilesCovered = false, entryActive = false)
+        assertEquals(true, uncovered.drawTiles)
+        assertEquals(true, uncovered.drawFast)
+    }
+
+    @Test
     fun longDocumentUsesOriginalDocumentTopInsteadOfCenterReconstruction() {
         var docTop = 0f
         repeat(500) { docTop += 1_333.3335f }

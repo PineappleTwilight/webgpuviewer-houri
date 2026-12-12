@@ -1102,12 +1102,17 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                     // KMK --> Entry animation: scale around the slot and slide up into place.
                     // Tiles stay off during it so both paths share one transform.
                     val entry = pageEntryFrame(entryAnimation, page.entryProgress)
-                    val entryActive = entry.alpha < 1f || entry.offsetY != 0f || entry.scale != 1f
+                    val entryActive = entry.alpha < 1f || entry.offsetX != 0f ||
+                        entry.offsetY != 0f || entry.scale != 1f
+                    val entryShiftX = entry.offsetX * s.scale * contentWidth
                     val entryShiftY = entry.offsetY * s.scale * vp.contentHeight
                     // KMK <--
                     // Tiles first, marking the stencil; the sampler below shades only what is
                     // left, and nothing once the draw reports full coverage.
-                    val covered = tiles.draw(
+                    // KMK --> An entering page skips static tiles instead of drawing them under
+                    // its animated copy, which caused a double image and doubled the GPU work.
+                    val covered = !entryActive && tiles.draw(
+                    // KMK <--
                         pass,
                         page,
                         texture,
@@ -1123,7 +1128,8 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                         // KMK <--
                     )
                     // KMK --> Entry animation draws through the sampler only.
-                    if (!covered || entryActive) {
+                    val drawPlan = continuousPageDrawPlan(covered, entryActive)
+                    if (drawPlan.drawFast) {
                     // KMK <--
                         // KMK --> Compare the ordinary draw's real band with the tile clip.
                         val fastPageBand = continuousFastPageBand(
@@ -1141,10 +1147,13 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                             val compose = page is ImagePage.Compose
                             val targetX = if (compose) {
                                 // KMK --> Match the live window's content-column origin exactly.
-                                composeLeft(anchorX, s.scale, contentWidth) + 0.5f * imageScale * image.width
+                                composeLeft(anchorX, s.scale, contentWidth) + 0.5f * imageScale * image.width +
+                                    entryShiftX
                                 // KMK <--
                             } else {
-                                anchorX + s.scale * docCenterX
+                                // KMK --> Side entry shifts the ordinary page too.
+                                anchorX + s.scale * docCenterX + entryShiftX
+                                // KMK <--
                             }
                             val targetY = if (compose) {
                                 // KMK --> Entry animation shifts the composed page too.
@@ -1185,23 +1194,28 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                     // Last, and over this page's content band only - pages tile vertically, so
                     // veiling anything taller fades its neighbours too.
                     if (page.fade < 1f) {
-                        // KMK --> Fades use the same page top as the ordinary image draw.
-                        val top = continuousFastPageBand(
+                        // KMK --> The veil follows the entry's scale and slide as well as the
+                        // ordinary draw; a settled veil over a moving page flickers at its seam.
+                        val settledBand = continuousFastPageBand(
                             anchorY, s.scale, vp.docTop, vp.contentHeight,
-                        ).top
+                        )
+                        val entryBand = continuousEntryPageBand(settledBand, entry.scale, entryShiftY)
+                        val entryHalfWidth = s.scale * entry.scale * contentWidth / 2f
                         // KMK <--
                         page.drawFade(
                             pass,
                             texture.format,
                             // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
-                            (anchorX - s.scale * contentWidth / 2f) / dstW,
+                            (anchorX + entryShiftX - entryHalfWidth) / dstW,
                             // KMK <--
-                            top / dstH,
+                            // KMK --> The veil's vertical band is the animated one.
+                            entryBand.top / dstH,
+                            // KMK <--
                             // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
-                            (anchorX + s.scale * contentWidth / 2f) / dstW,
+                            (anchorX + entryShiftX + entryHalfWidth) / dstW,
                             // KMK <--
                             // KMK --> Fade rects share the same attachment contract as page draws.
-                            (top + s.scale * vp.contentHeight) / dstH,
+                            entryBand.bottom / dstH,
                             masked = pagePipeline == ContinuousPagePipeline.MASKED,
                             // KMK <--
                         )

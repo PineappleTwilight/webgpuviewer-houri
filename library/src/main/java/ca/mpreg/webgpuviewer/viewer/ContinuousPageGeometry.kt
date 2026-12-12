@@ -38,6 +38,39 @@ internal fun continuousTilePageBand(
     shiftY: Float = 0f,
 ): ContinuousPageBand = continuousPageBand(anchorY, scale, docTop, contentHeight, shiftY)
 
+/** Scale an entry band around its centre, then apply its screen-space slide. */
+internal fun continuousEntryPageBand(
+    settled: ContinuousPageBand,
+    scale: Float,
+    offsetY: Float,
+): ContinuousPageBand {
+    val centre = (settled.top + settled.bottom) * 0.5f
+    return ContinuousPageBand(
+        top = centre + (settled.top - centre) * scale + offsetY,
+        bottom = centre + (settled.bottom - centre) * scale + offsetY,
+    )
+}
+
+/** Which draw paths a continuous page needs this frame. */
+internal data class ContinuousPageDrawPlan(
+    val drawTiles: Boolean,
+    val drawFast: Boolean,
+)
+
+/**
+ * An entering page owns an animated transform, so its static cached tiles must not also draw at
+ * the settled position. Drawing both produced a stationary/animated double image and seam flicker,
+ * and paid for two full-page draws during exactly the frames where smoothness matters most.
+ */
+internal fun continuousPageDrawPlan(
+    tilesCovered: Boolean,
+    entryActive: Boolean,
+): ContinuousPageDrawPlan = if (entryActive) {
+    ContinuousPageDrawPlan(drawTiles = false, drawFast = true)
+} else {
+    ContinuousPageDrawPlan(drawTiles = true, drawFast = !tilesCovered)
+}
+
 /** The ordinary image draw's extent, before tile coverage is known. */
 internal fun continuousFastPageBand(
     anchorY: Float,
