@@ -35,6 +35,31 @@ class ComposeLiveContentTest {
     }
 
     @Test
+    fun capturesArePacedAfterTheFirstSnapshot() {
+        val interval = 50_000_000L
+        assertTrue(
+            composeCaptureDue(
+                hasSnapshot = false, warmup = 0, sinceLastCaptureNanos = 0, intervalNanos = interval,
+            ),
+        )
+        assertTrue(
+            composeCaptureDue(
+                hasSnapshot = true, warmup = 1, sinceLastCaptureNanos = 0, intervalNanos = interval,
+            ),
+        )
+        assertFalse(
+            composeCaptureDue(
+                hasSnapshot = true, warmup = 0, sinceLastCaptureNanos = 16_000_000, intervalNanos = interval,
+            ),
+        )
+        assertTrue(
+            composeCaptureDue(
+                hasSnapshot = true, warmup = 0, sinceLastCaptureNanos = interval, intervalNanos = interval,
+            ),
+        )
+    }
+
+    @Test
     fun liveChromeIsPlacedByItsOwnGeometry() {
         // Intersecting the viewport is enough; the render walk need not list a loading page.
         assertTrue(livePlacementVisible(top = -100f, drawnHeight = 400f, viewportHeight = 1000f))

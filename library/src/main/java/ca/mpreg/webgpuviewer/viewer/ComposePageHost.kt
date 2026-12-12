@@ -704,10 +704,11 @@ internal class ComposePageHost(context: Context) : FrameLayout(context) {
                 dirty = true
             }
 
-            // Only on-screen pages capture every frame; off screen an endless progress ring would cost an
-            // upload per frame, competing with decodes. Not before [warmup]: early captures are often blank.
-            if (!page.isOnScreen && page.hasSnapshot && warmup == 0) {
-                // Captured and hidden: drop the scratch rather than hold it for a page that may never show.
+            // Off screen nothing can show the capture: an endless progress ring there would cost an
+            // upload per frame, competing with decodes, and a fresh page's warmup frames are just as
+            // invisible. The warmup is kept, not spent, so it runs when the page really appears.
+            if (!page.isOnScreen) {
+                // Drop the scratch rather than hold it for a page that may never show.
                 if (placement == null) dropScratch()
                 return
             }
@@ -718,10 +719,16 @@ internal class ComposePageHost(context: Context) : FrameLayout(context) {
             }
             if (!dirty) return
 
-            // While the window shows it live, the snapshot only serves a handover, so captures are paced.
-            if (placement != null && warmup == 0 && page.hasSnapshot) {
-                val now = System.nanoTime()
-                if (now - lastCaptureNanos < PLACED_CAPTURE_INTERVAL_NANOS) return
+            // Paced whether or not the window carries it - see [composeCaptureDue].
+            if (
+                !composeCaptureDue(
+                    page.hasSnapshot,
+                    warmup,
+                    System.nanoTime() - lastCaptureNanos,
+                    CAPTURE_INTERVAL_NANOS,
+                )
+            ) {
+                return
             }
 
             // Compose lays out its content from the draw, but not the container, so size it here.
@@ -941,8 +948,8 @@ internal class ComposePageHost(context: Context) : FrameLayout(context) {
         /** Idle pass interval: cheap for an idle reader, short enough to draw a page before it's turned to. */
         const val IDLE_INTERVAL_MS = 200L
 
-        /** How often a page the window is showing refreshes the snapshot a handover lands on. */
-        const val PLACED_CAPTURE_INTERVAL_NANOS = 50_000_000L
+        /** How often a page with a snapshot refreshes it, placed or moving. */
+        const val CAPTURE_INTERVAL_NANOS = 50_000_000L
 
         /** About a third of a second at sixty frames. */
         const val REACH_BACKSTOP_PASSES = 20
@@ -989,6 +996,21 @@ internal fun shouldCaptureComposePage(
     page: ImagePage.Compose,
     liveWindowPresented: Boolean = false,
 ): Boolean = !page.usesLiveWindow || !liveWindowPresented
+
+/**
+ * Whether this pass may upload a capture. Before the first snapshot and through the warmup
+ * frames it always may - the surface has nothing to hand over yet. After that, one upload per
+ * [intervalNanos] is enough: a placed page is drawn live and needs the snapshot only for the
+ * handover, and a moving one is redrawn from that same snapshot at every position, so a faster
+ * rate only refreshes the animated chrome inside it - an infinite spinner whose extra uploads
+ * cost a full-page `writeTexture` each.
+ */
+internal fun composeCaptureDue(
+    hasSnapshot: Boolean,
+    warmup: Int,
+    sinceLastCaptureNanos: Long,
+    intervalNanos: Long,
+): Boolean = !hasSnapshot || warmup > 0 || sinceLastCaptureNanos >= intervalNanos
 // KMK <--
 
 /** Where a carried page sits on the surface: its top-left, and screen pixels per page pixel. */

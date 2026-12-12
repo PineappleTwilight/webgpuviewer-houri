@@ -1765,6 +1765,13 @@ open class ImagePage {
     @Volatile
     internal var entryStartedAtNanos: Long = 0L
 
+    /**
+     * Whether this page entered from above, as one does when scrolling back up. Fixed when the
+     * entry starts so the motion cannot flip mid-animation; only the vertical direction mirrors.
+     */
+    @Volatile
+    internal var entryReversed: Boolean = false
+
     /** Drives the existing fade veil from the entry animation instead of a fade clock. */
     internal fun setEntryAlpha(alpha: Float) {
         fade = alpha.coerceIn(0f, 1f)
@@ -1871,6 +1878,31 @@ open class ImagePage {
         if (masked) RenderPage.drawMaskedRect(pass, format, x1, y1, x2, y2, veil)
         else Draw.rect(pass, format, x1, y1, x2, y2, veil)
     }
+
+    // KMK -->
+    /**
+     * Veil one rect, in fractions of the target, at an explicit remaining alpha - the per-chunk
+     * analogue of [drawFade], whose alpha is the page's shared fade.
+     */
+    internal fun drawEntryVeil(
+        pass: GPURenderPassEncoder,
+        format: Int,
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float,
+        remaining: Float,
+        masked: Boolean = true,
+    ) {
+        if (remaining <= 0f) return
+        val color = backgroundColor ?: return
+        val alpha = (((color ushr 24) and 0xFF) * remaining).toInt().coerceIn(0, 255)
+        val veil = (alpha shl 24) or (color and 0xFFFFFF)
+        // Only a live draw's pass has the stencil attachment drawMaskedRect's pipeline declares.
+        if (masked) RenderPage.drawMaskedRect(pass, format, x1, y1, x2, y2, veil)
+        else Draw.rect(pass, format, x1, y1, x2, y2, veil)
+    }
+    // KMK <--
 
     /** True while the viewer is drawing this page, itself or as a side of a spread. */
     val isOnScreen: Boolean

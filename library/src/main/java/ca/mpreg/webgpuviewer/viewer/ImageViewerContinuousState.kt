@@ -7,6 +7,7 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.ui.util.fastCoerceIn
 import androidx.webgpu.GPUCommandEncoder
+import androidx.webgpu.GPURenderPassEncoder
 import androidx.webgpu.GPUTexture
 import ca.mpreg.webgpuviewer.closeTo
 import ca.mpreg.webgpuviewer.draw.Draw
@@ -26,6 +27,7 @@ import ca.mpreg.webgpuviewer.viewer.ImageViewerContinuousState.Companion.MAX_VIS
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.round
 
 class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
@@ -150,6 +152,16 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
      * walk into the page before it and report a page change.
      */
     private var slideOffset = 0f
+
+    // KMK -->
+    /**
+     * Sign of the last scroll movement, captured when a page's entry starts: scrolling up
+     * reveals pages from above, so their vertical motion mirrors. 0 (no movement yet, e.g. a
+     * fresh open or a restore) keeps the ordinary downward-entry motion.
+     */
+    @Volatile
+    private var lastScrollDirection = 0
+    // KMK <--
 
     /**
      * Height of [page]'s own content in screen pixels.
@@ -298,6 +310,9 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
      */
     fun scrollBy(deltaPixels: Float) {
         if (!deltaPixels.isSane()) return
+        // KMK --> Remember which way the strip moved for the next page entry.
+        if (deltaPixels != 0f) lastScrollDirection = if (deltaPixels < 0f) -1 else 1
+        // KMK <--
         synchronized(scrollLock) {
             getPage(0) ?: return
             slideOffset = 0f
@@ -1043,9 +1058,14 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
             var animating = false
             s.pages.forEach { vp ->
                 val page = vp.page
-                if (page.entryStartedAtNanos == 0L) page.entryStartedAtNanos = now
+                if (page.entryStartedAtNanos == 0L) {
+                    page.entryStartedAtNanos = now
+                    // Scrolling up reveals pages from above: their vertical motion mirrors.
+                    page.entryReversed = lastScrollDirection < 0
+                }
                 val elapsedMs = (now - page.entryStartedAtNanos) / 1_000_000L
-                page.entryProgress = pageEntryProgress(elapsedMs)
+                // Chunked styles stagger their pieces, so they run on a longer clock.
+                page.entryProgress = pageEntryProgress(elapsedMs, pageEntryDurationMs(entryAnimation))
                 page.setEntryAlpha(pageEntryFrame(entryAnimation, page.entryProgress).alpha)
                 if (page.entryProgress < 1f) animating = true
             }
@@ -1101,9 +1121,17 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
 
                     // KMK --> Entry animation: scale around the slot and slide up into place.
                     // Tiles stay off during it so both paths share one transform.
-                    val entry = pageEntryFrame(entryAnimation, page.entryProgress)
-                    val entryActive = entry.alpha < 1f || entry.offsetX != 0f ||
-                        entry.offsetY != 0f || entry.scale != 1f
+                    val entry = pageEntryFrame(
+                        entryAnimation, page.entryProgress, fromTop = page.entryReversed,
+                    )
+                    // Chunked styles animate their pieces, not the page frame.
+                    val chunked = pageEntryIsChunked(entryAnimation)
+                    val entryActive = if (chunked) {
+                        page.entryProgress < 1f
+                    } else {
+                        entry.alpha < 1f || entry.offsetX != 0f ||
+                            entry.offsetY != 0f || entry.scale != 1f
+                    }
                     val entryShiftX = entry.offsetX * s.scale * contentWidth
                     val entryShiftY = entry.offsetY * s.scale * vp.contentHeight
                     // KMK <--
@@ -1131,6 +1159,15 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                     val drawPlan = continuousPageDrawPlan(covered, entryActive)
                     if (drawPlan.drawFast) {
                     // KMK <--
+                        // KMK --> Chunked styles draw their own pieces; the else keeps the
+                        // ordinary whole-page path untouched.
+                        if (pageEntryDrawsChunks(entryAnimation, page.entryProgress)) {
+                            drawChunkedEntry(
+                                pass, texture, s, vp, page, anchorX, anchorY, dstW, dstH,
+                                pagePipeline, crop, pageScale, shiftX, shiftY,
+                            )
+                        } else {
+                        // KMK <--
                         // KMK --> Compare the ordinary draw's real band with the tile clip.
                         val fastPageBand = continuousFastPageBand(
                             anchorY, s.scale, vp.docTop, vp.contentHeight, shiftY,
@@ -1188,6 +1225,7 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                                 },
                                 filtered = tiles.filteredRegions(image),
                             )
+                        }
                         }
                     }
 
@@ -1247,6 +1285,130 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
             page.renderLoaded(encoder, x, y, renderScale, texture)
         }
     }
+
+    // KMK -->
+    /**
+     * Chunked entry: draws one entering page as its pieces. Each piece draws only its own source
+     * region, so disjoint pieces never blend twice, and the pixel work stays near one page draw.
+     * Every piece shares the page's settled rect and applies its own slide around its centre.
+     */
+    private fun drawChunkedEntry(
+        pass: GPURenderPassEncoder,
+        texture: GPUTexture,
+        s: ContinuousRenderSnapshot,
+        vp: VisiblePage,
+        page: ImagePage.ImageSingle,
+        anchorX: Float,
+        anchorY: Float,
+        dstW: Float,
+        dstH: Float,
+        pagePipeline: ContinuousPagePipeline,
+        crop: Rect?,
+        pageScale: Float,
+        shiftX: Float,
+        shiftY: Float,
+    ) {
+        val pageW = page.width.toFloat()
+        val pageH = page.height.toFloat()
+        val chunks = pageEntryChunks(
+            entryAnimation,
+            System.identityHashCode(page).toLong(),
+            pageW,
+            pageH,
+            fromTop = page.entryReversed,
+        )
+        if (chunks.isEmpty()) return
+        // The page's settled rect on screen - what every piece starts from.
+        val compose = page is ImagePage.Compose
+        val settledLeft = if (compose) {
+            composeLeft(anchorX, s.scale, contentWidth)
+        } else {
+            anchorX + s.scale * shiftX - 0.5f * s.scale * contentWidth
+        }
+        val settledTop = if (compose) {
+            composeTop(anchorY, s.scale, vp.docTop)
+        } else {
+            continuousFastPageBand(anchorY, s.scale, vp.docTop, vp.contentHeight, shiftY).top
+        }
+        val settledWidth = s.scale * contentWidth
+        val settledHeight = s.scale * vp.contentHeight
+        if (settledWidth <= 0f || settledHeight <= 0f) return
+        val masked = pagePipeline == ContinuousPagePipeline.MASKED
+
+        for (chunk in chunks) {
+            val frame = chunkEntryFrame(chunk, page.entryProgress)
+            if (frame.alpha <= 0f) continue
+            val dx = frame.offsetX * settledWidth
+            val dy = frame.offsetY * settledHeight
+            // Scale around the piece's own centre, as the whole-page styles scale around the slot.
+            val pivotX = settledLeft + chunk.bounds.centerX * settledWidth
+            val pivotY = settledTop + chunk.bounds.centerY * settledHeight
+            fun mapX(pageX: Float) =
+                pivotX + (settledLeft + pageX * settledWidth - pivotX) * frame.scale + dx
+            fun mapY(pageY: Float) =
+                pivotY + (settledTop + pageY * settledHeight - pivotY) * frame.scale + dy
+
+            for (rect in chunk.rects) {
+                val rectLeft = rect.left * pageW
+                val rectTop = rect.top * pageH
+                val rectRight = rect.right * pageW
+                val rectBottom = rect.bottom * pageH
+                page.forEachImage { image, offsetX, sideScale ->
+                    if (image.mipmaps.isEmpty()) return@forEachImage
+                    // The image's visible source rect in page space: its crop (or whole self),
+                    // mapped through this side's placement.
+                    val limit = image.cropRect ?: Rect(0, 0, image.width, image.height)
+                    val ccx = (limit.left + limit.right) * 0.5f
+                    val ccy = (limit.top + limit.bottom) * 0.5f
+                    val visCenterX = pageW / 2f + offsetX + image.offsetX * sideScale +
+                        (ccx - image.width / 2f) * sideScale
+                    val visCenterY = pageH / 2f + image.offsetY * sideScale +
+                        (ccy - image.height / 2f) * sideScale
+                    val halfW = 0.5f * limit.width() * sideScale
+                    val halfH = 0.5f * limit.height() * sideScale
+                    // Honour the page-level crop too, in page pixels.
+                    val left = max(rectLeft, max(visCenterX - halfW, crop?.left?.toFloat() ?: 0f))
+                    val top = max(rectTop, max(visCenterY - halfH, crop?.top?.toFloat() ?: 0f))
+                    val right = min(rectRight, min(visCenterX + halfW, crop?.right?.toFloat() ?: pageW))
+                    val bottom = min(rectBottom, min(visCenterY + halfH, crop?.bottom?.toFloat() ?: pageH))
+                    if (left >= right || top >= bottom) return@forEachImage
+
+                    fun imageX(pageX: Float) =
+                        (pageX - pageW / 2f - offsetX) / sideScale - image.offsetX +
+                            image.width / 2f
+                    fun imageY(pageY: Float) =
+                        (pageY - pageH / 2f) / sideScale - image.offsetY + image.height / 2f
+
+                    val imageScale = pageScale * s.scale * sideScale * frame.scale
+                    // The image centre's target, solved so the part's centre lands where the
+                    // chunk transform puts it.
+                    val partCenterX = (left + right) * 0.5f
+                    val partCenterY = (top + bottom) * 0.5f
+                    val targetX = mapX(partCenterX) - imageScale * (imageX(partCenterX) - image.width / 2f)
+                    val targetY = mapY(partCenterY) - imageScale * (imageY(partCenterY) - image.height / 2f)
+                    val (x, y) = solveImagePlacement(targetX, targetY, imageScale, image, dstW, dstH)
+                    RenderPage.renderFast(
+                        pass, image, texture, x, y, imageScale,
+                        masked = masked,
+                        src = RectF(imageX(left), imageY(top), imageX(right), imageY(bottom)),
+                        filtered = tiles.filteredRegions(image),
+                    )
+                }
+            }
+            // The piece's own veil: what is left of its alpha, over its transformed bounds.
+            page.drawEntryVeil(
+                pass,
+                texture.format,
+                mapX(chunk.bounds.left * pageW) / dstW,
+                mapY(chunk.bounds.top * pageH) / dstH,
+                mapX(chunk.bounds.right * pageW) / dstW,
+                mapY(chunk.bounds.bottom * pageH) / dstH,
+                1f - frame.alpha,
+                masked,
+            )
+        }
+    }
+    // KMK <--
 }
 
 // KMK --> Pure early-null cases of maxScrollY for an already measured forward walk.

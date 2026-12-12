@@ -23,6 +23,18 @@ enum class PageEntryAnimation {
 
     /** Fades in while sliding from the reading-direction side. */
     SLIDE_SIDE,
+
+    /** Rows slide up one after another and snap onto the row above. */
+    TILES,
+
+    /** Three interlocking chunks per row: the first from below, the rest from the right. */
+    JIGSAW,
+
+    /** Like [JIGSAW] for every single tile - the most draw-call heavy style. */
+    ASSEMBLER,
+
+    /** Offset columns of varied blocks, each sliding up onto the block above it. */
+    MASONRY,
 }
 
 /**
@@ -50,13 +62,16 @@ private const val SLIDE_SIDE_SHIFT = 0.08f
 
 /**
  * The frame [animation] draws at [progress] (0..1), for a page entering from [side] (+1 = the
- * reading direction's forward edge, -1 = the other). Pure, so the motion is assertable without a
- * GPU: `PageEntryMotionTest` pins every style's endpoints, monotonicity and bounds.
+ * reading direction's forward edge, -1 = the other). [fromTop] mirrors every directional style
+ * for a page that entered from above, as one does when scrolling back up. Pure, so the motion is
+ * assertable without a GPU: `PageEntryMotionTest` pins every style's endpoints, monotonicity and
+ * bounds.
  */
 fun pageEntryFrame(
     animation: PageEntryAnimation,
     progress: Float,
     side: Float = 1f,
+    fromTop: Boolean = false,
 ): PageEntryFrame {
     if (!progress.isFinite()) return PageEntryFrame(1f)
     val p = progress.coerceIn(0f, 1f)
@@ -65,12 +80,15 @@ fun pageEntryFrame(
     val remaining = 1f - eased
     // A zero or non-finite side still enters from the reading direction.
     val direction = if (side.isFinite() && side < 0f) -1f else 1f
+    // Entering from above mirrors every directional slide: down instead of up, left instead
+    // of right.
+    val vertical = if (fromTop) -1f else 1f
     return when (animation) {
         PageEntryAnimation.NONE -> PageEntryFrame(1f)
         PageEntryAnimation.CONNECTED_TILE -> PageEntryFrame(
             // Opaque almost at once; the slide is what the eye follows.
             alpha = (p * 3f).coerceIn(0f, 1f),
-            offsetY = remaining * CONNECTED_TILE_SHIFT,
+            offsetY = remaining * CONNECTED_TILE_SHIFT * vertical,
         )
         PageEntryAnimation.FADE_IN -> PageEntryFrame(alpha = eased)
         PageEntryAnimation.GROW_IN -> PageEntryFrame(
@@ -79,15 +97,29 @@ fun pageEntryFrame(
         )
         PageEntryAnimation.SLIDE_SIDE -> PageEntryFrame(
             alpha = eased,
+            // Horizontal motion keeps its direction when scrolling back up.
             offsetX = remaining * SLIDE_SIDE_SHIFT * direction,
         )
+        // Chunked styles move their pieces, never the page as a whole - see [pageEntryChunks]
+        // and [chunkEntryFrame].
+        PageEntryAnimation.TILES,
+        PageEntryAnimation.JIGSAW,
+        PageEntryAnimation.ASSEMBLER,
+        PageEntryAnimation.MASONRY,
+        -> PageEntryFrame(1f)
     }
 }
 
 /** Whether [animation] needs per-frame redraws at all; a static style must not wake the renderer. */
 fun pageEntryAnimates(animation: PageEntryAnimation): Boolean = animation != PageEntryAnimation.NONE
 
-/** A progress delta per frame from the elapsed time, so the motion is time-based, not frame-based. */
-fun pageEntryProgress(elapsedMs: Long): Float =
-    if (elapsedMs <= 0L) 0f else (elapsedMs.toFloat() / PAGE_ENTRY_DURATION_MS).coerceIn(0f, 1f)
+/**
+ * A progress delta per frame from the elapsed time, so the motion is time-based, not frame-based.
+ * [durationMs] is the style's own length - chunked styles stagger their pieces and run longer.
+ */
+fun pageEntryProgress(
+    elapsedMs: Long,
+    durationMs: Int = PAGE_ENTRY_DURATION_MS,
+): Float =
+    if (elapsedMs <= 0L) 0f else (elapsedMs.toFloat() / durationMs.coerceAtLeast(1)).coerceIn(0f, 1f)
 // KMK <--
