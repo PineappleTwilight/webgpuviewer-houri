@@ -238,4 +238,101 @@ class PageEntryChunksTest {
         assertEquals(1f, pageEntryProgress(PAGE_ENTRY_CHUNK_DURATION_MS.toLong(), PAGE_ENTRY_CHUNK_DURATION_MS), 0f)
         assertEquals(1f, pageEntryProgress(999_999L, 0), 0f)
     }
+
+    private fun placement(
+        left: Float = 100f,
+        top: Float = 200f,
+        width: Float = 1080f,
+        height: Float = 1600f,
+        pageWidth: Float = 1080f,
+        pageHeight: Float = 1600f,
+        visibleLeft: Float = 0f,
+        visibleTop: Float = 0f,
+        visibleWidth: Float = pageWidth,
+        visibleHeight: Float = pageHeight,
+    ) = PageEntryPlacement(
+        left = left,
+        top = top,
+        width = width,
+        height = height,
+        pageWidth = pageWidth,
+        pageHeight = pageHeight,
+        visibleLeft = visibleLeft,
+        visibleTop = visibleTop,
+        visibleWidth = visibleWidth,
+        visibleHeight = visibleHeight,
+    )
+
+    private val wholePage = PageEntryRect(0f, 0f, 1f, 1f)
+
+    @Test
+    fun thePagesOwnPixelsMapAcrossTheSettledRect() {
+        // The regression: page pixels used to be mapped as if they were page fractions, which
+        // put every piece thousands of pixels off its slot and drew nothing at all.
+        val place = placement()
+        val frame = PageEntryFrame(alpha = 1f)
+        assertEquals(100f, pageEntryPieceX(place, wholePage, frame, 0f), 0.001f)
+        assertEquals(1180f, pageEntryPieceX(place, wholePage, frame, 1080f), 0.001f)
+        assertEquals(640f, pageEntryPieceX(place, wholePage, frame, 540f), 0.001f)
+        assertEquals(200f, pageEntryPieceY(place, wholePage, frame, 0f), 0.001f)
+        assertEquals(1800f, pageEntryPieceY(place, wholePage, frame, 1600f), 0.001f)
+        assertEquals(1000f, pageEntryPieceY(place, wholePage, frame, 800f), 0.001f)
+    }
+
+    @Test
+    fun everyPieceLandsInsideTheSettledRect() {
+        val place = placement()
+        val frame = PageEntryFrame(alpha = 1f)
+        for (style in chunked) {
+            for (chunk in chunks(style)) {
+                val left = pageEntryPieceX(place, chunk.bounds, frame, chunk.bounds.left * 1080f)
+                val right = pageEntryPieceX(place, chunk.bounds, frame, chunk.bounds.right * 1080f)
+                val top = pageEntryPieceY(place, chunk.bounds, frame, chunk.bounds.top * 1600f)
+                val bottom = pageEntryPieceY(place, chunk.bounds, frame, chunk.bounds.bottom * 1600f)
+                assertTrue("$style piece left", left >= 99.9f)
+                assertTrue("$style piece right", right <= 1180.1f)
+                assertTrue("$style piece top", top >= 199.9f)
+                assertTrue("$style piece bottom", bottom <= 1800.1f)
+            }
+        }
+    }
+
+    @Test
+    fun theCropFillsTheSettledRect() {
+        // The settled rect is the visible part of the page: a trimmed page is shorter on screen
+        // than the page's own pixels.
+        val place = placement(
+            left = 0f,
+            top = 0f,
+            height = 1000f,
+            visibleLeft = 100f,
+            visibleTop = 200f,
+            visibleWidth = 980f,
+            visibleHeight = 1000f,
+        )
+        val frame = PageEntryFrame(alpha = 1f)
+        assertEquals(0f, pageEntryPieceX(place, wholePage, frame, 100f), 0.001f)
+        assertEquals(1080f, pageEntryPieceX(place, wholePage, frame, 1080f), 0.001f)
+        assertEquals(0f, pageEntryPieceY(place, wholePage, frame, 200f), 0.001f)
+        assertEquals(1000f, pageEntryPieceY(place, wholePage, frame, 1200f), 0.001f)
+    }
+
+    @Test
+    fun aPieceScalesAroundItsOwnCentre() {
+        val place = placement(left = 0f, top = 0f)
+        val bounds = PageEntryRect(0.25f, 0.25f, 0.75f, 0.75f)
+        val frame = PageEntryFrame(alpha = 1f, scale = 0.5f)
+        assertEquals(540f, pageEntryPieceX(place, bounds, frame, 540f), 0.001f)
+        assertEquals(800f, pageEntryPieceY(place, bounds, frame, 800f), 0.001f)
+        assertEquals(405f, pageEntryPieceX(place, bounds, frame, 270f), 0.001f)
+        assertEquals(600f, pageEntryPieceY(place, bounds, frame, 400f), 0.001f)
+    }
+
+    @Test
+    fun aPieceSlidesByAFractionOfThePage() {
+        val place = placement(left = 0f, top = 0f)
+        val frame = PageEntryFrame(alpha = 1f, offsetX = 0.08f, offsetY = 0.06f)
+        assertEquals(0.08f * 1080f, pageEntryPieceX(place, wholePage, frame, 0f), 0.001f)
+        assertEquals(0.06f * 1600f, pageEntryPieceY(place, wholePage, frame, 0f), 0.001f)
+    }
 }

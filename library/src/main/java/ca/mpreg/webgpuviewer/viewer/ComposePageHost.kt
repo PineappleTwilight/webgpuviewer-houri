@@ -704,14 +704,16 @@ internal class ComposePageHost(context: Context) : FrameLayout(context) {
                 dirty = true
             }
 
-            // Off screen nothing can show the capture: an endless progress ring there would cost an
-            // upload per frame, competing with decodes, and a fresh page's warmup frames are just as
-            // invisible. The warmup is kept, not spent, so it runs when the page really appears.
+            // KMK --> Off screen nothing can show the capture: an endless progress ring there
+            // would cost an upload per frame, competing with decodes, and a fresh page's warmup
+            // frames are just as invisible. The warmup is kept, not spent, so it runs when the
+            // page really appears.
             if (!page.isOnScreen) {
                 // Drop the scratch rather than hold it for a page that may never show.
                 if (placement == null) dropScratch()
                 return
             }
+            // KMK <--
 
             if (warmup > 0) {
                 warmup--
@@ -719,7 +721,7 @@ internal class ComposePageHost(context: Context) : FrameLayout(context) {
             }
             if (!dirty) return
 
-            // Paced whether or not the window carries it - see [composeCaptureDue].
+            // KMK --> Paced whether or not the window carries it - see [composeCaptureDue].
             if (
                 !composeCaptureDue(
                     page.hasSnapshot,
@@ -730,6 +732,7 @@ internal class ComposePageHost(context: Context) : FrameLayout(context) {
             ) {
                 return
             }
+            // KMK <--
 
             // Compose lays out its content from the draw, but not the container, so size it here.
             layoutContent()
@@ -948,8 +951,9 @@ internal class ComposePageHost(context: Context) : FrameLayout(context) {
         /** Idle pass interval: cheap for an idle reader, short enough to draw a page before it's turned to. */
         const val IDLE_INTERVAL_MS = 200L
 
-        /** How often a page with a snapshot refreshes it, placed or moving. */
+        // KMK --> How often a page with a snapshot refreshes it, placed or moving.
         const val CAPTURE_INTERVAL_NANOS = 50_000_000L
+        // KMK <--
 
         /** About a third of a second at sixty frames. */
         const val REACH_BACKSTOP_PASSES = 20

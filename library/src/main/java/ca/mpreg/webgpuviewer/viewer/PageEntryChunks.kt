@@ -137,6 +137,65 @@ fun chunkEntryFrame(chunk: PageEntryChunk, progress: Float): PageEntryFrame {
 }
 
 /**
+ * Where an entering page is drawn: the rect it settles into on screen, the page's own size and
+ * the part of the page that is visible. The visible part fills the settled rect, so the page's
+ * own pixels map through it - the crop when the page is trimmed, the whole page otherwise.
+ *
+ * The page's pixels are its own: a 1080-wide page stays 1080 pixels wide here whatever it is
+ * scaled to on screen. Mixing the two up puts every piece thousands of pixels off its slot,
+ * which is what made the chunked styles look like they never rendered at all.
+ */
+data class PageEntryPlacement(
+    val left: Float,
+    val top: Float,
+    val width: Float,
+    val height: Float,
+    val pageWidth: Float,
+    val pageHeight: Float,
+    val visibleLeft: Float = 0f,
+    val visibleTop: Float = 0f,
+    val visibleWidth: Float = pageWidth,
+    val visibleHeight: Float = pageHeight,
+)
+
+/**
+ * The screen x of a page coordinate. [frame]'s scale turns the piece around its own centre and
+ * its offset slides it in; both are fractions of the page, so they scale with the settled rect.
+ */
+fun pageEntryPieceX(
+    placement: PageEntryPlacement,
+    bounds: PageEntryRect,
+    frame: PageEntryFrame,
+    pageX: Float,
+): Float {
+    val visibleWidth = placement.visibleWidth
+    if (!(visibleWidth > 0f) || !(placement.width > 0f)) return placement.left
+    val perPixel = placement.width / visibleWidth
+    val mapped = placement.left + (pageX - placement.visibleLeft) * perPixel
+    val pivot = placement.left +
+        (bounds.centerX * placement.pageWidth - placement.visibleLeft) * perPixel
+    return pivot + (mapped - pivot) * frame.scale + frame.offsetX * placement.width
+}
+
+/**
+ * The screen y of a page coordinate - the vertical counterpart of [pageEntryPieceX].
+ */
+fun pageEntryPieceY(
+    placement: PageEntryPlacement,
+    bounds: PageEntryRect,
+    frame: PageEntryFrame,
+    pageY: Float,
+): Float {
+    val visibleHeight = placement.visibleHeight
+    if (!(visibleHeight > 0f) || !(placement.height > 0f)) return placement.top
+    val perPixel = placement.height / visibleHeight
+    val mapped = placement.top + (pageY - placement.visibleTop) * perPixel
+    val pivot = placement.top +
+        (bounds.centerY * placement.pageHeight - placement.visibleTop) * perPixel
+    return pivot + (mapped - pivot) * frame.scale + frame.offsetY * placement.height
+}
+
+/**
  * Pieces of [animation] for one page, laid out deterministically from [seed] so the same page
  * keeps the same pieces for every frame of its entry. [pageWidth]/[pageHeight] only pick how
  * many rows the page is cut into. [fromTop] mirrors the layout for a page that entered from

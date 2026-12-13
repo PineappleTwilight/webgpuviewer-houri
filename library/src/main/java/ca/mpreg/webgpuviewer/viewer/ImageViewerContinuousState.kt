@@ -7,7 +7,9 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.ui.util.fastCoerceIn
 import androidx.webgpu.GPUCommandEncoder
+// KMK --> The chunked entry path draws its own pieces.
 import androidx.webgpu.GPURenderPassEncoder
+// KMK <--
 import androidx.webgpu.GPUTexture
 import ca.mpreg.webgpuviewer.closeTo
 import ca.mpreg.webgpuviewer.draw.Draw
@@ -27,7 +29,9 @@ import ca.mpreg.webgpuviewer.viewer.ImageViewerContinuousState.Companion.MAX_VIS
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.max
+// KMK --> The chunked entry path clamps its own pieces.
 import kotlin.math.min
+// KMK <--
 import kotlin.math.round
 
 class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
@@ -1239,7 +1243,9 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                                 filtered = tiles.filteredRegions(image),
                             )
                         }
+                        // KMK --> The chunked branch owns this closing brace.
                         }
+                        // KMK <--
                     }
 
                     // Last, and over this page's content band only - pages tile vertically, so
@@ -1347,19 +1353,28 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
         val settledHeight = s.scale * vp.contentHeight
         if (settledWidth <= 0f || settledHeight <= 0f) return
         val masked = pagePipeline == ContinuousPagePipeline.MASKED
+        // Where the page's own pixels land: the visible part of the page (the crop, or the whole
+        // page) fills the settled rect. The pieces are cut in page pixels, so this is what turns
+        // a piece's source rect into the rect it draws in.
+        val placement = PageEntryPlacement(
+            left = settledLeft,
+            top = settledTop,
+            width = settledWidth,
+            height = settledHeight,
+            pageWidth = pageW,
+            pageHeight = pageH,
+            visibleLeft = crop?.left?.toFloat() ?: 0f,
+            visibleTop = crop?.top?.toFloat() ?: 0f,
+            visibleWidth = crop?.width()?.toFloat() ?: pageW,
+            visibleHeight = crop?.height()?.toFloat() ?: pageH,
+        )
 
         for (chunk in chunks) {
             val frame = chunkEntryFrame(chunk, page.entryProgress)
             if (frame.alpha <= 0f) continue
-            val dx = frame.offsetX * settledWidth
-            val dy = frame.offsetY * settledHeight
             // Scale around the piece's own centre, as the whole-page styles scale around the slot.
-            val pivotX = settledLeft + chunk.bounds.centerX * settledWidth
-            val pivotY = settledTop + chunk.bounds.centerY * settledHeight
-            fun mapX(pageX: Float) =
-                pivotX + (settledLeft + pageX * settledWidth - pivotX) * frame.scale + dx
-            fun mapY(pageY: Float) =
-                pivotY + (settledTop + pageY * settledHeight - pivotY) * frame.scale + dy
+            fun mapX(pageX: Float) = pageEntryPieceX(placement, chunk.bounds, frame, pageX)
+            fun mapY(pageY: Float) = pageEntryPieceY(placement, chunk.bounds, frame, pageY)
 
             for (rect in chunk.rects) {
                 val rectLeft = rect.left * pageW
