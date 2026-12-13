@@ -147,4 +147,46 @@ fun pageEntryProgress(
     durationMs: Int = PAGE_ENTRY_DURATION_MS,
 ): Float =
     if (elapsedMs <= 0L) 0f else (elapsedMs.toFloat() / durationMs.coerceAtLeast(1)).coerceIn(0f, 1f)
+
+/** How many entries may wait behind the running one before later pages skip their animation. */
+const val PAGE_ENTRY_QUEUE_LIMIT = 4
+
+/**
+ * Serializes page entry animations: one page runs its clock at a time, and pages that stream in
+ * together wait their turn instead of animating independently over each other.
+ *
+ * Generic and Android-free so the real rule runs in an offline harness. Order is admission
+ * order - the caller feeds pages in the reading order of travel - and the caller drops pages
+ * that leave the render walk.
+ */
+class PageEntryQueue<T>(private val limit: Int = PAGE_ENTRY_QUEUE_LIMIT) {
+    private val waiting = ArrayDeque<T>()
+
+    val isEmpty: Boolean get() = waiting.isEmpty()
+
+    /** Adds [item] at the back; false when it already waits or the queue is full. */
+    fun enqueue(item: T): Boolean {
+        if (item in waiting) return false
+        if (waiting.size >= limit) return false
+        waiting.addLast(item)
+        return true
+    }
+
+    /** Adds [item] at the front, ahead of everything waiting; a full queue grows by one. */
+    fun enqueueFirst(item: T): Boolean {
+        if (item in waiting) return false
+        waiting.addFirst(item)
+        return true
+    }
+
+    /** Drops every waiting item [keep] rejects, so a page that left the walk cannot wait forever. */
+    fun retain(keep: (T) -> Boolean) {
+        waiting.removeAll { !keep(it) }
+    }
+
+    /** Takes the next item to animate, if any. */
+    fun poll(): T? = waiting.removeFirstOrNull()
+
+    fun clear() = waiting.clear()
+}
 // KMK <--

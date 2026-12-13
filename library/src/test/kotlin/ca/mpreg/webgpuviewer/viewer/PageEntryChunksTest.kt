@@ -204,6 +204,29 @@ class PageEntryChunksTest {
     }
 
     @Test
+    fun durationScalesWithTheSetting() {
+        assertEquals(PAGE_ENTRY_DURATION_MS, pageEntryDurationMs(PageEntryAnimation.CONNECTED_TILE, 1f))
+        assertEquals(
+            PAGE_ENTRY_DURATION_MS * 2,
+            pageEntryDurationMs(PageEntryAnimation.CONNECTED_TILE, 2f),
+        )
+        assertEquals(
+            PAGE_ENTRY_CHUNK_DURATION_MS / 2,
+            pageEntryDurationMs(PageEntryAnimation.TILES, 0.5f),
+        )
+        assertEquals(
+            PAGE_ENTRY_ASSEMBLER_DURATION_MS,
+            pageEntryDurationMs(PageEntryAnimation.ASSEMBLER, 0.5f) * 2,
+        )
+        // A zero scale is instant but never a division by zero, and a bad value keeps the timing.
+        assertEquals(1, pageEntryDurationMs(PageEntryAnimation.CONNECTED_TILE, 0f))
+        assertEquals(
+            PAGE_ENTRY_DURATION_MS,
+            pageEntryDurationMs(PageEntryAnimation.CONNECTED_TILE, Float.NaN),
+        )
+    }
+
+    @Test
     fun framesStayBoundedAndMonotonic() {
         chunked.forEach { style ->
             chunks(style).forEach { chunk ->

@@ -1772,6 +1772,13 @@ open class ImagePage {
     @Volatile
     internal var entryReversed: Boolean = false
 
+    /**
+     * Waiting in the entry queue: hidden until its turn, so pages that stream in together do
+     * not animate independently over each other.
+     */
+    @Volatile
+    internal var entryQueued: Boolean = false
+
     /** Drives the existing fade veil from the entry animation instead of a fade clock. */
     internal fun setEntryAlpha(alpha: Float) {
         fade = alpha.coerceIn(0f, 1f)

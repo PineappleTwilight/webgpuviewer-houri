@@ -212,6 +212,18 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
             field = value
             invalidate()
         }
+
+    /** Multiplier on every entry style's own duration; 1 is exactly the style's timing. */
+    var entryDurationScale: Float = 1f
+        set(value) {
+            val clamped = if (value.isFinite()) value.coerceAtLeast(0f) else 1f
+            if (field == clamped) return
+            field = clamped
+            invalidate()
+        }
+
+    /** Pages waiting their turn: one entry runs at a time so streamed pages do not overlap. */
+    private val entryQueue = PageEntryQueue<ImagePage>()
     // KMK <--
 
     var cropBorders: Boolean = false
@@ -1057,37 +1069,85 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
         val s = snapshot as ContinuousRenderSnapshot
         tiles.newFrame()
         // KMK --> Entry animations are time-based and keep asking for frames until settled.
+        // One page enters at a time: pages that stream in together wait in the queue instead
+        // of running independent animations over each other.
         if (pageEntryAnimates(entryAnimation)) {
             val now = System.nanoTime()
+            val durationMs = pageEntryDurationMs(entryAnimation, entryDurationScale)
             // The viewport in document space. The walk below includes pages up to a tile beyond
             // either edge, and starting their clocks there spends the motion off screen.
             val viewportTop = s.cameraDocY - 0.5f * texture.height / s.scale
             val viewportBottom = s.cameraDocY + 0.5f * texture.height / s.scale
-            var animating = false
+
+            // Only a page this walk still draws may wait; dropping it lets it re-enter later.
+            if (!entryQueue.isEmpty) {
+                val walked = s.pages.mapTo(HashSet()) { it.page }
+                entryQueue.retain { page ->
+                    val keep = page in walked && !page.destroyed
+                    if (!keep) page.entryQueued = false
+                    keep
+                }
+            }
+
+            // Reading order of travel: scrolling up reveals pages from the bottom edge, so it
+            // walks the other way. The page being read jumps the queue.
+            val ordered = if (lastScrollDirection < 0) s.pages.asReversed() else s.pages
+            ordered.forEach { vp ->
+                val page = vp.page
+                if (page.entryStartedAtNanos != 0L || page.entryQueued) return@forEach
+                if (!pageEntryInViewport(vp.docTop, vp.contentHeight, viewportTop, viewportBottom)) {
+                    return@forEach
+                }
+                val admitted = if (page === s.readThrough) {
+                    entryQueue.enqueueFirst(page)
+                } else {
+                    entryQueue.enqueue(page)
+                }
+                if (admitted) {
+                    page.entryQueued = true
+                    page.entryProgress = 0f
+                    page.setEntryAlpha(0f)
+                } else {
+                    // No room to wait: show it at once rather than hide it for a late turn.
+                    page.entryStartedAtNanos = now
+                    page.entryProgress = 1f
+                }
+            }
+
+            var animating = !entryQueue.isEmpty
+            var running = false
             s.pages.forEach { vp ->
                 val page = vp.page
-                if (page.entryStartedAtNanos == 0L) {
-                    if (!pageEntryInViewport(
-                            vp.docTop,
-                            vp.contentHeight,
-                            viewportTop,
-                            viewportBottom,
-                        )
-                    ) {
-                        return@forEach
-                    }
-                    page.entryStartedAtNanos = now
-                    // Scrolling up reveals pages from above: their vertical motion mirrors.
-                    page.entryReversed = lastScrollDirection < 0
-                }
+                if (page.entryStartedAtNanos == 0L) return@forEach
                 val elapsedMs = (now - page.entryStartedAtNanos) / 1_000_000L
-                // Chunked styles stagger their pieces, so they run on a longer clock.
-                page.entryProgress = pageEntryProgress(elapsedMs, pageEntryDurationMs(entryAnimation))
+                page.entryProgress = pageEntryProgress(elapsedMs, durationMs)
                 page.setEntryAlpha(pageEntryFrame(entryAnimation, page.entryProgress).alpha)
-                if (page.entryProgress < 1f) animating = true
+                if (page.entryProgress < 1f) {
+                    animating = true
+                    running = true
+                }
+            }
+
+            // The next queued page starts only once nothing is entering any more.
+            if (!running) {
+                var next = entryQueue.poll()
+                while (next != null && next.destroyed) next = entryQueue.poll()
+                if (next != null) {
+                    next.entryQueued = false
+                    next.entryStartedAtNanos = now
+                    // Scrolling up reveals pages from above: their vertical motion mirrors.
+                    next.entryReversed = lastScrollDirection < 0
+                    next.entryProgress = 0f
+                    next.setEntryAlpha(pageEntryFrame(entryAnimation, 0f).alpha)
+                    animating = true
+                }
             }
             if (animating) Hdr.requestFrame?.invoke()
         } else {
+            entryQueue.retain { page ->
+                page.entryQueued = false
+                false
+            }
             s.pages.forEach { it.page.setEntryAlpha(1f) }
         }
         // KMK <--
@@ -1125,6 +1185,10 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                     // Captured on the main thread: the page can have been evicted since, its
                     // image buffers gone, and drawing one throws.
                     if (page.destroyed || !page.isDecoded || page.width <= 0) return@forEach
+                    // KMK --> A queued page waits hidden; drawing it would be a full-page draw
+                    // at alpha 0, and a queued chunked page would draw every piece invisible.
+                    if (page.entryQueued) return@forEach
+                    // KMK <--
 
                     // A crop fills the width, and the page's own centre sits off the crop's.
                     val crop = vp.crop

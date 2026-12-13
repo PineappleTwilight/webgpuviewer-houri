@@ -99,14 +99,21 @@ fun pageEntryIsChunked(animation: PageEntryAnimation): Boolean = when (animation
 fun pageEntryDrawsChunks(animation: PageEntryAnimation, progress: Float): Boolean =
     pageEntryIsChunked(animation) && progress.isFinite() && progress < 1f
 
-/** How long [animation] runs; chunked styles take longer because their pieces stagger. */
-fun pageEntryDurationMs(animation: PageEntryAnimation): Int = when (animation) {
-    PageEntryAnimation.ASSEMBLER -> PAGE_ENTRY_ASSEMBLER_DURATION_MS
-    PageEntryAnimation.TILES,
-    PageEntryAnimation.JIGSAW,
-    PageEntryAnimation.MASONRY,
-    -> PAGE_ENTRY_CHUNK_DURATION_MS
-    else -> PAGE_ENTRY_DURATION_MS
+/**
+ * How long [animation] runs at [scale] of its own timing; chunked styles take longer because
+ * their pieces stagger. 1 is exactly the style's timing, and a non-finite scale falls back to it.
+ */
+fun pageEntryDurationMs(animation: PageEntryAnimation, scale: Float = 1f): Int {
+    val base = when (animation) {
+        PageEntryAnimation.ASSEMBLER -> PAGE_ENTRY_ASSEMBLER_DURATION_MS
+        PageEntryAnimation.TILES,
+        PageEntryAnimation.JIGSAW,
+        PageEntryAnimation.MASONRY,
+        -> PAGE_ENTRY_CHUNK_DURATION_MS
+        else -> PAGE_ENTRY_DURATION_MS
+    }
+    val effective = if (scale.isFinite()) scale.coerceAtLeast(0f) else 1f
+    return (base * effective).roundToInt().coerceAtLeast(1)
 }
 
 /**
