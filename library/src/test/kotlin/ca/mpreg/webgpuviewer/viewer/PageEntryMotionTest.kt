@@ -77,6 +77,22 @@ class PageEntryMotionTest {
     }
 
     @Test
+    fun theNextEntryStartsStaggeredIntoThePreviousOne() {
+        assertEquals(
+            PAGE_ENTRY_DURATION_MS / 2L * 1_000_000L,
+            pageEntryStaggerNanos(PAGE_ENTRY_DURATION_MS),
+        )
+        // A longer duration stretches the gap, so the setting paces the whole burst.
+        assertTrue(
+            pageEntryStaggerNanos(PAGE_ENTRY_DURATION_MS * 2) >
+                pageEntryStaggerNanos(PAGE_ENTRY_DURATION_MS),
+        )
+        // Degenerate durations still leave a usable gap instead of starting every page at once.
+        assertTrue(pageEntryStaggerNanos(0) > 0L)
+        assertTrue(pageEntryStaggerNanos(-5) > 0L)
+    }
+
+    @Test
     fun onlyNoneIsStatic() {
         assertFalse(pageEntryAnimates(PageEntryAnimation.NONE))
         assertTrue(pageEntryAnimates(PageEntryAnimation.CONNECTED_TILE))

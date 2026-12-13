@@ -222,8 +222,11 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
             invalidate()
         }
 
-    /** Pages waiting their turn: one entry runs at a time so streamed pages do not overlap. */
+    /** Pages waiting their turn: entries start staggered so streamed pages do not overlap. */
     private val entryQueue = PageEntryQueue<ImagePage>()
+
+    /** When the last queued entry started, so the next start can be staggered after it. */
+    private var lastEntryStartedAtNanos = 0L
     // KMK <--
 
     var cropBorders: Boolean = false
@@ -1094,7 +1097,9 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
             val ordered = if (lastScrollDirection < 0) s.pages.asReversed() else s.pages
             ordered.forEach { vp ->
                 val page = vp.page
-                if (page.entryStartedAtNanos != 0L || page.entryQueued) return@forEach
+                if (page.entryStartedAtNanos != 0L || page.entryQueued || page.entrySettled) {
+                    return@forEach
+                }
                 if (!pageEntryInViewport(vp.docTop, vp.contentHeight, viewportTop, viewportBottom)) {
                     return@forEach
                 }
@@ -1108,37 +1113,47 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                     page.entryProgress = 0f
                     page.setEntryAlpha(0f)
                 } else {
-                    // No room to wait: show it at once rather than hide it for a late turn.
-                    page.entryStartedAtNanos = now
+                    // No room to wait: settle it now, permanently. Leaving its clock unstarted
+                    // made the progress pass below animate it anyway from the same frame,
+                    // in parallel with the queued page - the burst had no consistent motion.
+                    page.entrySettled = true
                     page.entryProgress = 1f
+                    page.setEntryAlpha(1f)
                 }
             }
 
             var animating = !entryQueue.isEmpty
-            var running = false
             s.pages.forEach { vp ->
                 val page = vp.page
-                if (page.entryStartedAtNanos == 0L) return@forEach
+                if (page.entryStartedAtNanos == 0L || page.entrySettled) return@forEach
                 val elapsedMs = (now - page.entryStartedAtNanos) / 1_000_000L
                 page.entryProgress = pageEntryProgress(elapsedMs, durationMs)
                 page.setEntryAlpha(pageEntryFrame(entryAnimation, page.entryProgress).alpha)
                 if (page.entryProgress < 1f) {
                     animating = true
-                    running = true
+                } else {
+                    // Done: stop rewriting its alpha, or a later replacement fade never shows.
+                    page.entrySettled = true
                 }
             }
 
-            // The next queued page starts only once nothing is entering any more.
-            if (!running) {
+            // The next queued page starts a stagger into the previous one, not after it
+            // finishes: waiting for the whole clock made a burst fill the screen one page per
+            // duration, which at a long duration setting reads as pages popping in for seconds.
+            val staggerNanos = pageEntryStaggerNanos(durationMs)
+            if (!entryQueue.isEmpty &&
+                (lastEntryStartedAtNanos == 0L || now - lastEntryStartedAtNanos >= staggerNanos)
+            ) {
                 var next = entryQueue.poll()
                 while (next != null && next.destroyed) next = entryQueue.poll()
                 if (next != null) {
                     next.entryQueued = false
-                    next.entryStartedAtNanos = now
+                    next.beginEntry(now)
                     // Scrolling up reveals pages from above: their vertical motion mirrors.
                     next.entryReversed = lastScrollDirection < 0
                     next.entryProgress = 0f
                     next.setEntryAlpha(pageEntryFrame(entryAnimation, 0f).alpha)
+                    lastEntryStartedAtNanos = now
                     animating = true
                 }
             }
@@ -1148,6 +1163,7 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                 page.entryQueued = false
                 false
             }
+            lastEntryStartedAtNanos = 0L
             s.pages.forEach { it.page.setEntryAlpha(1f) }
         }
         // KMK <--

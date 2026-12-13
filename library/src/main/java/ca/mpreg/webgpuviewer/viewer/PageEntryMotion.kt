@@ -152,8 +152,23 @@ fun pageEntryProgress(
 const val PAGE_ENTRY_QUEUE_LIMIT = 4
 
 /**
- * Serializes page entry animations: one page runs its clock at a time, and pages that stream in
- * together wait their turn instead of animating independently over each other.
+ * How far into the previous page's entry the next queued page may start, as a fraction of the
+ * entry's duration.
+ *
+ * Half: by then the ease-out has spent ~87% of the previous page's motion, so the next page's
+ * own slide dominates the seam between them. Waiting for the previous page to finish instead
+ * ran a burst of pages one whole duration apart - at a long duration setting a chapter opened
+ * to a strip that filled in one page at a time for seconds.
+ */
+const val PAGE_ENTRY_STAGGER_FRACTION = 0.5f
+
+/** The minimum gap between two entry starts for a [durationMs]-long entry, in nanoseconds. */
+fun pageEntryStaggerNanos(durationMs: Int): Long =
+    durationMs.coerceAtLeast(1).toLong() * (PAGE_ENTRY_STAGGER_FRACTION * 1_000_000).toLong()
+
+/**
+ * Orders page entry animations: starts are staggered into the previous entry, and pages that
+ * stream in together wait their turn instead of all starting on the same frame.
  *
  * Generic and Android-free so the real rule runs in an offline harness. Order is admission
  * order - the caller feeds pages in the reading order of travel - and the caller drops pages

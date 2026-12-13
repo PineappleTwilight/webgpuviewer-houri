@@ -1783,11 +1783,35 @@ open class ImagePage {
     internal fun setEntryAlpha(alpha: Float) {
         fade = alpha.coerceIn(0f, 1f)
     }
+
+    /**
+     * No entry clock runs for this page any more: it finished, or the queue had no room and it
+     * settled at once. Also keeps a finished page's alpha from being rewritten every frame,
+     * which would overwrite a later replacement fade. Permanent: a page already drawn in
+     * place must never start its animation later and jump back to invisible.
+     */
+    @Volatile
+    internal var entrySettled: Boolean = false
+
+    /**
+     * Start this page's entry at [now]. The entry animation owns the page's appearance from
+     * here on, so a replacement fade - which writes the same veil from its own clock - is
+     * cancelled instead of fighting it frame by frame.
+     */
+    @Synchronized
+    internal fun beginEntry(now: Long) {
+        fadeJob?.cancel()
+        fadeJob = null
+        fadePending = false
+        entryStartedAtNanos = now
+    }
     // KMK <--
 
     /** No placeholder, faded in and still alive: nothing about it will change by itself. */
     internal open val isSettled: Boolean
-        get() = !isPlaceholder && fade >= 1f && !destroyed
+        // KMK --> An entering page is not settled yet, however far its fade has got.
+        get() = !isPlaceholder && fade >= 1f && entryProgress >= 1f && !destroyed
+        // KMK <--
 
     private var fadeJob: Job? = null
 
@@ -1811,6 +1835,10 @@ open class ImagePage {
     @Synchronized
     fun fadeIn(durationMillis: Int = FADE_MILLIS) {
         if (destroyed || backgroundColor == null) return
+        // KMK --> A running entry animation already owns this page's appearance; a second
+        // fade clock would overwrite its alpha every frame and pull the page back down.
+        if (entryStartedAtNanos != 0L && entryProgress < 1f) return
+        // KMK <--
         fadeMillis = durationMillis
         fadeStartMillis = SystemClock.uptimeMillis()
         fade = 0f
