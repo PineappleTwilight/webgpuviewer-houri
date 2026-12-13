@@ -1055,10 +1055,23 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
         // KMK --> Entry animations are time-based and keep asking for frames until settled.
         if (pageEntryAnimates(entryAnimation)) {
             val now = System.nanoTime()
+            // The viewport in document space. The walk below includes pages up to a tile beyond
+            // either edge, and starting their clocks there spends the motion off screen.
+            val viewportTop = s.cameraDocY - 0.5f * texture.height / s.scale
+            val viewportBottom = s.cameraDocY + 0.5f * texture.height / s.scale
             var animating = false
             s.pages.forEach { vp ->
                 val page = vp.page
                 if (page.entryStartedAtNanos == 0L) {
+                    if (!pageEntryInViewport(
+                            vp.docTop,
+                            vp.contentHeight,
+                            viewportTop,
+                            viewportBottom,
+                        )
+                    ) {
+                        return@forEach
+                    }
                     page.entryStartedAtNanos = now
                     // Scrolling up reveals pages from above: their vertical motion mirrors.
                     page.entryReversed = lastScrollDirection < 0

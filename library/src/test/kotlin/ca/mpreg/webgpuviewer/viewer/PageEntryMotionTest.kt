@@ -81,4 +81,36 @@ class PageEntryMotionTest {
         assertFalse(pageEntryAnimates(PageEntryAnimation.NONE))
         assertTrue(pageEntryAnimates(PageEntryAnimation.CONNECTED_TILE))
     }
+
+    @Test
+    fun entryClockStartsOnlyOnceThePageIsInTheViewport() {
+        // Viewport 1000..2000 in document space.
+        fun visible(pageTop: Float, pageHeight: Float) =
+            pageEntryInViewport(pageTop, pageHeight, viewportTop = 1000f, viewportBottom = 2000f)
+
+        // Fully below it: the render walk still includes this page in its margin.
+        assertFalse(visible(pageTop = 2100f, pageHeight = 800f))
+        // Fully above it.
+        assertFalse(visible(pageTop = 100f, pageHeight = 800f))
+        // Exactly touching an edge is not visible.
+        assertFalse(visible(pageTop = 2000f, pageHeight = 800f))
+        assertFalse(visible(pageTop = 200f, pageHeight = 800f))
+        // One pixel in from either edge starts it.
+        assertTrue(visible(pageTop = 1999f, pageHeight = 800f))
+        assertTrue(visible(pageTop = 201f, pageHeight = 800f))
+        // A page taller than the viewport spans it.
+        assertTrue(visible(pageTop = 0f, pageHeight = 9000f))
+    }
+
+    @Test
+    fun entryClockRejectsDegenerateGeometry() {
+        assertFalse(pageEntryInViewport(0f, 0f, 0f, 1000f))
+        assertFalse(pageEntryInViewport(0f, -5f, 0f, 1000f))
+        assertFalse(pageEntryInViewport(0f, 100f, 1000f, 1000f))
+        assertFalse(pageEntryInViewport(0f, 100f, 1000f, 0f))
+        assertFalse(pageEntryInViewport(Float.NaN, 100f, 0f, 1000f))
+        assertFalse(pageEntryInViewport(0f, Float.POSITIVE_INFINITY, 0f, 1000f))
+        assertFalse(pageEntryInViewport(0f, 100f, Float.NaN, 1000f))
+        assertFalse(pageEntryInViewport(0f, 100f, 0f, Float.NEGATIVE_INFINITY))
+    }
 }

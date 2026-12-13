@@ -114,6 +114,31 @@ fun pageEntryFrame(
 fun pageEntryAnimates(animation: PageEntryAnimation): Boolean = animation != PageEntryAnimation.NONE
 
 /**
+ * Whether a page occupying [pageTop]..[pageTop] + [pageHeight] intersects the viewport
+ * [viewportTop]..[viewportBottom], all in document space.
+ *
+ * This gates the entry clock, and it is the whole difference between an animation and a page that
+ * zaps in: the render walk includes decoded pages up to a tile beyond either viewport edge so their
+ * tiles can be prepared. Starting the clock on that snapshot spends the motion off screen - by the
+ * time the page scrolls into view its 180 ms are over and it appears settled. Only pages the reader
+ * can actually see may consume their entry.
+ *
+ * Degenerate inputs (zero height, inverted viewport, non-finite values) answer false, so a bad
+ * measurement can never start a permanently animating clock.
+ */
+fun pageEntryInViewport(
+    pageTop: Float,
+    pageHeight: Float,
+    viewportTop: Float,
+    viewportBottom: Float,
+): Boolean {
+    if (!pageTop.isFinite() || !pageHeight.isFinite()) return false
+    if (!viewportTop.isFinite() || !viewportBottom.isFinite()) return false
+    if (pageHeight <= 0f || viewportBottom <= viewportTop) return false
+    return pageTop < viewportBottom && pageTop + pageHeight > viewportTop
+}
+
+/**
  * A progress delta per frame from the elapsed time, so the motion is time-based, not frame-based.
  * [durationMs] is the style's own length - chunked styles stagger their pieces and run longer.
  */
