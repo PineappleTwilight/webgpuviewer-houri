@@ -273,6 +273,7 @@ class PageEntryChunksTest {
         visibleTop: Float = 0f,
         visibleWidth: Float = pageWidth,
         visibleHeight: Float = pageHeight,
+        offsetHeight: Float = height,
     ) = PageEntryPlacement(
         left = left,
         top = top,
@@ -284,6 +285,7 @@ class PageEntryChunksTest {
         visibleTop = visibleTop,
         visibleWidth = visibleWidth,
         visibleHeight = visibleHeight,
+        offsetHeight = offsetHeight,
     )
 
     private val wholePage = PageEntryRect(0f, 0f, 1f, 1f)
@@ -357,5 +359,19 @@ class PageEntryChunksTest {
         val frame = PageEntryFrame(alpha = 1f, offsetX = 0.08f, offsetY = 0.06f)
         assertEquals(0.08f * 1080f, pageEntryPieceX(place, wholePage, frame, 0f), 0.001f)
         assertEquals(0.06f * 1600f, pageEntryPieceY(place, wholePage, frame, 0f), 0.001f)
+    }
+
+    @Test
+    fun theVerticalSlideIsNormalizedByTheOffsetHeight() {
+        // The continuous state passes the viewport as the offset height: a page ten times
+        // taller must not slide ten times the distance in the same duration.
+        val frame = PageEntryFrame(alpha = 1f, offsetY = 0.06f)
+        val short = placement(left = 0f, top = 0f, height = 500f, pageHeight = 500f, offsetHeight = 1000f)
+        val tall = placement(left = 0f, top = 0f, height = 5000f, pageHeight = 5000f, offsetHeight = 1000f)
+        assertEquals(60f, pageEntryPieceY(short, wholePage, frame, 0f), 0.001f)
+        assertEquals(60f, pageEntryPieceY(tall, wholePage, frame, 0f), 0.001f)
+        // With the default (the page's own height) the tall page slides ten times as far.
+        val tallUnnormalized = placement(left = 0f, top = 0f, height = 5000f, pageHeight = 5000f)
+        assertEquals(300f, pageEntryPieceY(tallUnnormalized, wholePage, frame, 0f), 0.001f)
     }
 }

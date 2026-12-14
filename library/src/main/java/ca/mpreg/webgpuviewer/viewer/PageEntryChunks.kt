@@ -163,11 +163,19 @@ data class PageEntryPlacement(
     val visibleTop: Float = 0f,
     val visibleWidth: Float = pageWidth,
     val visibleHeight: Float = pageHeight,
+    /**
+     * The height [PageEntryFrame.offsetY] is a fraction of. Defaults to the settled height, so
+     * a piece slides by a fraction of the page it belongs to; the continuous state passes the
+     * viewport instead, so a long page's pieces move the same on-screen distance as a short
+     * page's instead of racing across the page in the same time.
+     */
+    val offsetHeight: Float = height,
 )
 
 /**
  * The screen x of a page coordinate. [frame]'s scale turns the piece around its own centre and
- * its offset slides it in; both are fractions of the page, so they scale with the settled rect.
+ * its offset slides it in; the horizontal offset is a fraction of the settled width, which is
+ * the same content column for every page.
  */
 fun pageEntryPieceX(
     placement: PageEntryPlacement,
@@ -185,7 +193,9 @@ fun pageEntryPieceX(
 }
 
 /**
- * The screen y of a page coordinate - the vertical counterpart of [pageEntryPieceX].
+ * The screen y of a page coordinate - the vertical counterpart of [pageEntryPieceX]. The
+ * vertical offset is a fraction of [PageEntryPlacement.offsetHeight], which the continuous
+ * state sets to the viewport so every page slides the same on-screen distance.
  */
 fun pageEntryPieceY(
     placement: PageEntryPlacement,
@@ -199,7 +209,7 @@ fun pageEntryPieceY(
     val mapped = placement.top + (pageY - placement.visibleTop) * perPixel
     val pivot = placement.top +
         (bounds.centerY * placement.pageHeight - placement.visibleTop) * perPixel
-    return pivot + (mapped - pivot) * frame.scale + frame.offsetY * placement.height
+    return pivot + (mapped - pivot) * frame.scale + frame.offsetY * placement.offsetHeight
 }
 
 /**

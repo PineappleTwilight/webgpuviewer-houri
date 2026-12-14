@@ -40,6 +40,10 @@ enum class PageEntryAnimation {
 /**
  * One entry frame, as fractions of the page: [alpha] 0..1, [offsetX] and [offsetY] of its width
  * and height, and [scale] around its centre. Identity is alpha 1, offsets 0, scale 1.
+ *
+ * The continuous viewer normalizes the vertical offset against the viewport rather than the
+ * page's own height, so a long page does not slide proportionally farther - and so read as
+ * faster - in the same duration. See [PageEntryPlacement.offsetHeight].
  */
 data class PageEntryFrame(
     val alpha: Float,

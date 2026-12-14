@@ -1082,11 +1082,18 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
             val viewportTop = s.cameraDocY - 0.5f * texture.height / s.scale
             val viewportBottom = s.cameraDocY + 0.5f * texture.height / s.scale
 
-            // Only a page this walk still draws may wait; dropping it lets it re-enter later.
+            // Only a page that is still visible may wait. A queued page left hidden while it
+            // preloads off screen would spend its animation where nobody sees it, and would
+            // delay the pages that are actually on screen. Dropping it lets it animate when it
+            // scrolls back in; nothing was drawn in the meantime, so there is nothing to pop.
             if (!entryQueue.isEmpty) {
-                val walked = s.pages.mapTo(HashSet()) { it.page }
+                val onScreen = s.pages
+                    .filter {
+                        pageEntryInViewport(it.docTop, it.contentHeight, viewportTop, viewportBottom)
+                    }
+                    .mapTo(HashSet()) { it.page }
                 entryQueue.retain { page ->
-                    val keep = page in walked && !page.destroyed
+                    val keep = page in onScreen && !page.destroyed
                     if (!keep) page.entryQueued = false
                     keep
                 }
@@ -1230,7 +1237,10 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                             entry.offsetY != 0f || entry.scale != 1f
                     }
                     val entryShiftX = entry.offsetX * s.scale * contentWidth
-                    val entryShiftY = entry.offsetY * s.scale * vp.contentHeight
+                    // Normalized by the viewport, not by the page's own height: a long page
+                    // otherwise travels proportionally more pixels in the same duration and
+                    // reads as a faster animation than a short one.
+                    val entryShiftY = entry.offsetY * texture.height
                     // KMK <--
                     // Tiles first, marking the stencil; the sampler below shades only what is
                     // left, and nothing once the draw reports full coverage.
@@ -1447,6 +1457,8 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
             visibleTop = crop?.top?.toFloat() ?: 0f,
             visibleWidth = crop?.width()?.toFloat() ?: pageW,
             visibleHeight = crop?.height()?.toFloat() ?: pageH,
+            // A slide is a fixed on-screen distance, so a long page does not animate faster.
+            offsetHeight = dstH,
         )
 
         for (chunk in chunks) {
