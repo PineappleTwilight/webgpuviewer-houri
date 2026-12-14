@@ -1794,17 +1794,23 @@ open class ImagePage {
     internal var entrySettled: Boolean = false
 
     /**
-     * Start this page's entry at [now]. The entry animation owns the page's appearance from
-     * here on, so a replacement fade - which writes the same veil from its own clock - is
-     * cancelled instead of fighting it frame by frame.
+     * Start this page's entry at [now], running for [durationMs]. The entry animation owns the
+     * page's appearance from here on, so a replacement fade - which writes the same veil from
+     * its own clock - is cancelled instead of fighting it. The duration is pinned so a live
+     * setting change cannot rewind a running entry (progress is elapsed / duration).
      */
     @Synchronized
-    internal fun beginEntry(now: Long) {
+    internal fun beginEntry(now: Long, durationMs: Int) {
         fadeJob?.cancel()
         fadeJob = null
         fadePending = false
+        entryDurationMs = durationMs.coerceAtLeast(1)
         entryStartedAtNanos = now
     }
+
+    /** The duration this page's entry was started with; see [beginEntry]. */
+    @Volatile
+    internal var entryDurationMs: Int = PAGE_ENTRY_DURATION_MS
     // KMK <--
 
     /** No placeholder, faded in and still alive: nothing about it will change by itself. */

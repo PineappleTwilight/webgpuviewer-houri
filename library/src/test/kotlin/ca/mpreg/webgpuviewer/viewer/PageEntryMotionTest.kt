@@ -129,4 +129,44 @@ class PageEntryMotionTest {
         assertFalse(pageEntryInViewport(0f, 100f, Float.NaN, 1000f))
         assertFalse(pageEntryInViewport(0f, 100f, 0f, Float.NEGATIVE_INFINITY))
     }
+
+    @Test
+    fun startsAreCappedAndSpaced() {
+        val duration = PAGE_ENTRY_DURATION_MS
+        val stagger = pageEntryStaggerNanos(duration)
+        // Nothing running and nothing started: the first page starts at once.
+        assertTrue(pageEntryMayStart(1_000L, 0L, duration, running = 0))
+        // A second may start once the stagger has passed, but never a third while two run.
+        val last = 1_000_000_000L
+        assertFalse(pageEntryMayStart(last + stagger - 1, last, duration, running = 1))
+        assertTrue(pageEntryMayStart(last + stagger, last, duration, running = 1))
+        assertFalse(pageEntryMayStart(last + stagger * 10, last, duration, PAGE_ENTRY_MAX_CONCURRENT))
+    }
+
+    @Test
+    fun admissionRanksReadThroughThenVisibilityThenOrder() {
+        val candidates = listOf(
+            EntryCandidate("edge", visibleFraction = 0.1f, isReadThrough = false, order = 0),
+            EntryCandidate("read", visibleFraction = 0.2f, isReadThrough = true, order = 1),
+            EntryCandidate("middle", visibleFraction = 0.9f, isReadThrough = false, order = 2),
+            EntryCandidate("tie", visibleFraction = 0.9f, isReadThrough = false, order = 3),
+        )
+        // The read-through page first; then the most visible, earlier in travel order on a tie.
+        assertEquals(listOf("read", "middle", "tie", "edge"), rankEntryCandidates(candidates))
+    }
+
+    @Test
+    fun visibleFractionMeasuresTheOverlap() {
+        // Half the viewport covered by a tall page starting halfway down.
+        assertEquals(0.5f, pageVisibleFraction(500f, 2000f, 0f, 1000f), 0.0001f)
+        // A short page fully inside the viewport is fully visible.
+        assertEquals(1f, pageVisibleFraction(400f, 100f, 0f, 1000f), 0.0001f)
+        // A tall page filling the viewport is too.
+        assertEquals(1f, pageVisibleFraction(-500f, 2000f, 0f, 1000f), 0.0001f)
+        // Out of view or degenerate geometry.
+        assertEquals(0f, pageVisibleFraction(1000f, 500f, 0f, 1000f), 0f)
+        assertEquals(0f, pageVisibleFraction(0f, 0f, 0f, 1000f), 0f)
+        assertEquals(0f, pageVisibleFraction(0f, 500f, 1000f, 0f), 0f)
+        assertEquals(0f, pageVisibleFraction(Float.NaN, 500f, 0f, 1000f), 0f)
+    }
 }

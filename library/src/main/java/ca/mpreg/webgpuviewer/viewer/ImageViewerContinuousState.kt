@@ -227,6 +227,26 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
 
     /** When the last queued entry started, so the next start can be staggered after it. */
     private var lastEntryStartedAtNanos = 0L
+
+    /** Key of a cached chunk layout: it is only valid for the style and size it was cut for. */
+    private data class EntryChunkKey(
+        val animation: PageEntryAnimation,
+        val fromTop: Boolean,
+        val width: Int,
+        val height: Int,
+    )
+
+    /**
+     * Chunk layouts already cut for a page, so every frame of an entry reuses them instead of
+     * re-running the layout PRNG and re-allocating its pieces. Render-thread only, and bounded:
+     * a layout outlives its entry only until the small LRU evicts it.
+     */
+    private val entryChunkLayouts = object :
+        LinkedHashMap<ImagePage, Pair<EntryChunkKey, List<PageEntryChunk>>>(4, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<ImagePage, Pair<EntryChunkKey, List<PageEntryChunk>>>,
+        ): Boolean = size > 4
+    }
     // KMK <--
 
     var cropBorders: Boolean = false
@@ -1072,8 +1092,9 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
         val s = snapshot as ContinuousRenderSnapshot
         tiles.newFrame()
         // KMK --> Entry animations are time-based and keep asking for frames until settled.
-        // One page enters at a time: pages that stream in together wait in the queue instead
-        // of running independent animations over each other.
+        // Starts are paced and capped: pages that stream in together wait in the queue instead
+        // of running independent animations over each other, and at most two run at once so a
+        // burst cannot multiply the per-frame draw work.
         if (pageEntryAnimates(entryAnimation)) {
             val now = System.nanoTime()
             val durationMs = pageEntryDurationMs(entryAnimation, entryDurationScale)
@@ -1081,17 +1102,15 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
             // either edge, and starting their clocks there spends the motion off screen.
             val viewportTop = s.cameraDocY - 0.5f * texture.height / s.scale
             val viewportBottom = s.cameraDocY + 0.5f * texture.height / s.scale
+            fun visible(vp: VisiblePage) =
+                pageEntryInViewport(vp.docTop, vp.contentHeight, viewportTop, viewportBottom)
 
             // Only a page that is still visible may wait. A queued page left hidden while it
             // preloads off screen would spend its animation where nobody sees it, and would
             // delay the pages that are actually on screen. Dropping it lets it animate when it
             // scrolls back in; nothing was drawn in the meantime, so there is nothing to pop.
             if (!entryQueue.isEmpty) {
-                val onScreen = s.pages
-                    .filter {
-                        pageEntryInViewport(it.docTop, it.contentHeight, viewportTop, viewportBottom)
-                    }
-                    .mapTo(HashSet()) { it.page }
+                val onScreen = s.pages.filter(::visible).mapTo(HashSet()) { it.page }
                 entryQueue.retain { page ->
                     val keep = page in onScreen && !page.destroyed
                     if (!keep) page.entryQueued = false
@@ -1100,16 +1119,26 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
             }
 
             // Reading order of travel: scrolling up reveals pages from the bottom edge, so it
-            // walks the other way. The page being read jumps the queue.
+            // walks the other way. Admission then ranks: read-through first, most visible
+            // next, so a bounded queue animates the page the reader is looking at.
             val ordered = if (lastScrollDirection < 0) s.pages.asReversed() else s.pages
-            ordered.forEach { vp ->
+            val candidates = ordered.mapIndexedNotNull { order, vp ->
                 val page = vp.page
                 if (page.entryStartedAtNanos != 0L || page.entryQueued || page.entrySettled) {
-                    return@forEach
+                    return@mapIndexedNotNull null
                 }
-                if (!pageEntryInViewport(vp.docTop, vp.contentHeight, viewportTop, viewportBottom)) {
-                    return@forEach
-                }
+                if (!visible(vp)) return@mapIndexedNotNull null
+                EntryCandidate(
+                    item = vp,
+                    visibleFraction = pageVisibleFraction(
+                        vp.docTop, vp.contentHeight, viewportTop, viewportBottom,
+                    ),
+                    isReadThrough = page === s.readThrough,
+                    order = order,
+                )
+            }
+            for (vp in rankEntryCandidates(candidates)) {
+                val page = vp.page
                 val admitted = if (page === s.readThrough) {
                     entryQueue.enqueueFirst(page)
                 } else {
@@ -1130,13 +1159,17 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
             }
 
             var animating = !entryQueue.isEmpty
+            var running = 0
             s.pages.forEach { vp ->
                 val page = vp.page
                 if (page.entryStartedAtNanos == 0L || page.entrySettled) return@forEach
                 val elapsedMs = (now - page.entryStartedAtNanos) / 1_000_000L
-                page.entryProgress = pageEntryProgress(elapsedMs, durationMs)
+                // The duration pinned when this page started: a live setting change must not
+                // rewind a running entry (progress is elapsed over duration).
+                page.entryProgress = pageEntryProgress(elapsedMs, page.entryDurationMs)
                 page.setEntryAlpha(pageEntryFrame(entryAnimation, page.entryProgress).alpha)
                 if (page.entryProgress < 1f) {
+                    running++
                     animating = true
                 } else {
                     // Done: stop rewriting its alpha, or a later replacement fade never shows.
@@ -1147,15 +1180,14 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
             // The next queued page starts a stagger into the previous one, not after it
             // finishes: waiting for the whole clock made a burst fill the screen one page per
             // duration, which at a long duration setting reads as pages popping in for seconds.
-            val staggerNanos = pageEntryStaggerNanos(durationMs)
             if (!entryQueue.isEmpty &&
-                (lastEntryStartedAtNanos == 0L || now - lastEntryStartedAtNanos >= staggerNanos)
+                pageEntryMayStart(now, lastEntryStartedAtNanos, durationMs, running)
             ) {
                 var next = entryQueue.poll()
                 while (next != null && next.destroyed) next = entryQueue.poll()
                 if (next != null) {
                     next.entryQueued = false
-                    next.beginEntry(now)
+                    next.beginEntry(now, durationMs)
                     // Scrolling up reveals pages from above: their vertical motion mirrors.
                     next.entryReversed = lastScrollDirection < 0
                     next.entryProgress = 0f
@@ -1397,6 +1429,27 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
 
     // KMK -->
     /**
+     * [page]'s chunks for the current style and size, cut once per page instead of once per
+     * frame: the layout is deterministic per page, and an entry redraws the same pieces for its
+     * whole duration.
+     */
+    private fun entryChunksFor(page: ImagePage.ImageSingle): List<PageEntryChunk> {
+        val key = EntryChunkKey(entryAnimation, page.entryReversed, page.width, page.height)
+        entryChunkLayouts[page]?.let { (cachedKey, chunks) ->
+            if (cachedKey == key) return chunks
+        }
+        val chunks = pageEntryChunks(
+            entryAnimation,
+            System.identityHashCode(page).toLong(),
+            page.width.toFloat(),
+            page.height.toFloat(),
+            fromTop = page.entryReversed,
+        )
+        entryChunkLayouts[page] = key to chunks
+        return chunks
+    }
+
+    /**
      * Chunked entry: draws one entering page as its pieces. Each piece draws only its own source
      * region, so disjoint pieces never blend twice, and the pixel work stays near one page draw.
      * Every piece shares the page's settled rect and applies its own slide around its centre.
@@ -1419,13 +1472,7 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
     ) {
         val pageW = page.width.toFloat()
         val pageH = page.height.toFloat()
-        val chunks = pageEntryChunks(
-            entryAnimation,
-            System.identityHashCode(page).toLong(),
-            pageW,
-            pageH,
-            fromTop = page.entryReversed,
-        )
+        val chunks = entryChunksFor(page)
         if (chunks.isEmpty()) return
         // The page's settled rect on screen - what every piece starts from.
         val compose = page is ImagePage.Compose
@@ -1467,6 +1514,14 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
             // Scale around the piece's own centre, as the whole-page styles scale around the slot.
             fun mapX(pageX: Float) = pageEntryPieceX(placement, chunk.bounds, frame, pageX)
             fun mapY(pageY: Float) = pageEntryPieceY(placement, chunk.bounds, frame, pageY)
+            // The piece's transformed bounds, reused for the cull and its veil. Off the target,
+            // nothing would be drawn anyway: skipping saves the piece's whole draw (and its
+            // bind group), which on a long page is most of them.
+            val pieceLeft = mapX(chunk.bounds.left * pageW)
+            val pieceRight = mapX(chunk.bounds.right * pageW)
+            val pieceTop = mapY(chunk.bounds.top * pageH)
+            val pieceBottom = mapY(chunk.bounds.bottom * pageH)
+            if (pieceRight < 0f || pieceLeft > dstW || pieceBottom < 0f || pieceTop > dstH) continue
 
             for (rect in chunk.rects) {
                 val rectLeft = rect.left * pageW
@@ -1519,10 +1574,10 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
             page.drawEntryVeil(
                 pass,
                 texture.format,
-                mapX(chunk.bounds.left * pageW) / dstW,
-                mapY(chunk.bounds.top * pageH) / dstH,
-                mapX(chunk.bounds.right * pageW) / dstW,
-                mapY(chunk.bounds.bottom * pageH) / dstH,
+                pieceLeft / dstW,
+                pieceTop / dstH,
+                pieceRight / dstW,
+                pieceBottom / dstH,
                 1f - frame.alpha,
                 masked,
             )

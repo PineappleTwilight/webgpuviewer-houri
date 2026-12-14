@@ -1,6 +1,9 @@
 // KMK -->
 package ca.mpreg.webgpuviewer.viewer
 
+import kotlin.math.max
+import kotlin.math.min
+
 /**
  * How a continuous page enters the viewport the first time it is drawn.
  *
@@ -169,6 +172,65 @@ const val PAGE_ENTRY_STAGGER_FRACTION = 0.5f
 /** The minimum gap between two entry starts for a [durationMs]-long entry, in nanoseconds. */
 fun pageEntryStaggerNanos(durationMs: Int): Long =
     durationMs.coerceAtLeast(1).toLong() * (PAGE_ENTRY_STAGGER_FRACTION * 1_000_000).toLong()
+
+/** At most this many pages run an entry at once, bounding the per-frame entry draw work. */
+const val PAGE_ENTRY_MAX_CONCURRENT = 2
+
+/**
+ * Whether the next queued page may start: no more than [PAGE_ENTRY_MAX_CONCURRENT] entries run
+ * at once, and a start is spaced from the previous one by [pageEntryStaggerNanos].
+ */
+fun pageEntryMayStart(
+    nowNanos: Long,
+    lastStartNanos: Long,
+    durationMs: Int,
+    running: Int,
+): Boolean = running < PAGE_ENTRY_MAX_CONCURRENT &&
+    (lastStartNanos == 0L || nowNanos - lastStartNanos >= pageEntryStaggerNanos(durationMs))
+
+/** A page waiting to start its entry, with the facts that decide its turn. */
+data class EntryCandidate<T>(
+    val item: T,
+    /** How much of the viewport the page covers, 0..1 - see [pageVisibleFraction]. */
+    val visibleFraction: Float,
+    /** The page being read: always first. */
+    val isReadThrough: Boolean,
+    /** Reading order of travel; the final tie-break. */
+    val order: Int,
+)
+
+/**
+ * Admission order for pages entering in the same frame: the read-through page first, then the
+ * most visible, then reading order. With a bounded queue, ranking by visibility keeps the
+ * animation on the page the reader is looking at instead of whichever page happened to be
+ * walked first.
+ */
+fun <T> rankEntryCandidates(candidates: List<EntryCandidate<T>>): List<T> = candidates
+    .sortedWith(
+        compareByDescending<EntryCandidate<T>> { it.isReadThrough }
+            .thenByDescending { it.visibleFraction }
+            .thenBy { it.order },
+    )
+    .map { it.item }
+
+/**
+ * The part of the viewport [pageTop]..[pageTop] + [pageHeight] covers, 0..1: the overlap over
+ * the smaller of the page and the viewport, so a short page reads fully visible at 1 and a tall
+ * page filling the viewport does too. Degenerate geometry answers 0.
+ */
+fun pageVisibleFraction(
+    pageTop: Float,
+    pageHeight: Float,
+    viewportTop: Float,
+    viewportBottom: Float,
+): Float {
+    if (!pageTop.isFinite() || !pageHeight.isFinite()) return 0f
+    if (!viewportTop.isFinite() || !viewportBottom.isFinite()) return 0f
+    if (pageHeight <= 0f || viewportBottom <= viewportTop) return 0f
+    val overlap = min(pageTop + pageHeight, viewportBottom) - max(pageTop, viewportTop)
+    if (overlap <= 0f) return 0f
+    return (overlap / min(pageHeight, viewportBottom - viewportTop)).coerceIn(0f, 1f)
+}
 
 /**
  * Orders page entry animations: starts are staggered into the previous entry, and pages that
