@@ -157,7 +157,11 @@ internal class WebGpuFrameDiagnostics(private val renderer: WebGpuRenderer) {
                 return FrameResult.Unavailable
             }
             try {
-                buffer.mapAndAwait(MapMode.Read, 0, 4)
+                // A map's callback runs only while events are processed, and this frame holds the
+                // render mutex: without a pump of our own, a driver that needs ProcessEvents parks
+                // the mutex forever and no later frame can run. The pump yields between calls, so
+                // the suspended map resumes on this thread.
+                ErrorScopes.pumpingEvents { buffer.mapAndAwait(MapMode.Read, 0, 4) }
                 val bytes = ByteArray(4)
                 buffer.getMappedRange(0, 4).get(bytes)
                 RenderProbe.noteTextureSample(
