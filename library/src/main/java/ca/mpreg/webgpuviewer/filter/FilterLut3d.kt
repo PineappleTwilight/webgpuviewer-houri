@@ -16,6 +16,7 @@ import androidx.webgpu.TextureDimension
 import androidx.webgpu.TextureFormat
 import androidx.webgpu.TextureUsage
 import androidx.webgpu.TextureViewDimension
+import ca.mpreg.webgpuviewer.renderer.WebGpuRenderer
 import ca.mpreg.webgpuviewer.renderer.destroyAndRelease
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -75,9 +76,19 @@ class FilterLut3d(lut: Lut3d? = null) : FilterFullscreen() {
     private var view: GPUTextureView? = null
     private var lutSize = 0
 
+    // KMK --> Both handles belong to one device generation. A rebuild retires them, and reusing
+    // one makes Dawn reject the whole frame - the loss/recover loop GenerationCache documents.
+    // The old objects are dropped, never destroyed: their device is gone.
+    private var textureGeneration = Long.MIN_VALUE
+
+    private var sampler: GPUSampler? = null
+    private var samplerGeneration = Long.MIN_VALUE
+
     // Trilinear between entries, clamped so the outermost half-texel doesn't wrap around.
-    private val lutSampler: GPUSampler by lazy {
-        device.createSampler(
+    private fun lutSampler(): GPUSampler {
+        val generation = WebGpuRenderer.deviceGeneration
+        sampler?.takeIf { samplerGeneration == generation }?.let { return it }
+        return device.createSampler(
             GPUSamplerDescriptor(
                 magFilter = FilterMode.Linear,
                 minFilter = FilterMode.Linear,
@@ -85,8 +96,12 @@ class FilterLut3d(lut: Lut3d? = null) : FilterFullscreen() {
                 addressModeV = AddressMode.ClampToEdge,
                 addressModeW = AddressMode.ClampToEdge,
             )
-        )
+        ).also {
+            sampler = it
+            samplerGeneration = generation
+        }
     }
+    // KMK <--
 
     init {
         // Through the setter, so a LUT passed to the constructor uploads like any other.
@@ -94,6 +109,16 @@ class FilterLut3d(lut: Lut3d? = null) : FilterFullscreen() {
     }
 
     override fun prepare(srcWidth: Int, srcHeight: Int) {
+        // KMK --> A rebuilt device retires the uploaded table: drop it and upload it again.
+        val generation = WebGpuRenderer.deviceGeneration
+        if (texture != null && textureGeneration != generation) {
+            view = null
+            texture = null
+            lutSize = 0
+            pending = lut
+        }
+        textureGeneration = generation
+        // KMK <--
         // [active] keeps this filter out of the chain until a table is set, but bind something
         // real regardless rather than leave the pass unbindable.
         val next = pendingRef.getAndSet(null) ?: if (texture == null) Lut3d.identity() else null
@@ -103,7 +128,7 @@ class FilterLut3d(lut: Lut3d? = null) : FilterFullscreen() {
     override fun entries(src: GPUTextureView): Array<GPUBindGroupEntry> = arrayOf(
         GPUBindGroupEntry(1, textureView = src),
         GPUBindGroupEntry(2, textureView = view!!),
-        GPUBindGroupEntry(3, sampler = lutSampler),
+        GPUBindGroupEntry(3, sampler = lutSampler()),
     )
 
     override fun cleanup() {

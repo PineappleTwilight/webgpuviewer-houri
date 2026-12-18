@@ -128,8 +128,16 @@ class Mipmap(
         }
 
         private var placeholderTexture: Pair<GPUTexture, GPUTextureView>? = null
+        // KMK --> A placeholder belongs to one device generation. After a rebuild the cached one
+        // is a retired handle, and binding it makes Dawn reject the frame - the loss/recover loop
+        // GenerationCache documents. The old pair is dropped, never destroyed. Volatile: the
+        // worker thread builds writable levels while the render thread releases tiles.
+        @Volatile
+        private var placeholderGeneration = Long.MIN_VALUE
 
-        private fun placeholder(): Pair<GPUTexture, GPUTextureView> = placeholderTexture ?: run {
+        private fun placeholder(): Pair<GPUTexture, GPUTextureView> {
+            val generation = WebGpuRenderer.deviceGeneration
+            placeholderTexture?.takeIf { placeholderGeneration == generation }?.let { return it }
             val texture = device.createTexture(
                 GPUTextureDescriptor(
                     label = "mipmap placeholder",
@@ -138,8 +146,12 @@ class Mipmap(
                     usage = TextureUsage.TextureBinding,
                 )
             )
-            (texture to texture.createView()).also { placeholderTexture = it }
+            return (texture to texture.createView()).also {
+                placeholderTexture = it
+                placeholderGeneration = generation
+            }
         }
+        // KMK <--
     }
 
     class TextureOutOfMemory(message: String) : Exception(message)

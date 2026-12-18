@@ -232,10 +232,10 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
 
         private val device get() = WebGpuRenderer.device
 
-        private val timestampsSupported = device.hasFeature(FeatureName.TimestampQuery)
+        private val timestampsSupported = deviceCache { device.hasFeature(FeatureName.TimestampQuery) }
 
         // Nearest: tiles are blitted 1:1 at integer pixel positions, so this is an exact copy.
-        private val blitSampler by lazy {
+        private val blitSampler = deviceCache {
             device.createSampler(
                 GPUSamplerDescriptor(
                     magFilter = FilterMode.Nearest,
@@ -244,7 +244,7 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
             )
         }
 
-        private val staleSampler by lazy {
+        private val staleSampler = deviceCache {
             device.createSampler(
                 GPUSamplerDescriptor(
                     magFilter = FilterMode.Linear,
@@ -262,7 +262,7 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
         // invalid on the other, even though both pipelines share the exact same shader and
         // bindings. A grid's bind group is created once and reused across both pipelines (see
         // gridBindGroup), so it must be built against this.
-        private val blitBindGroupLayout by lazy {
+        private val blitBindGroupLayout = deviceCache {
             device.createBindGroupLayout(
                 GPUBindGroupLayoutDescriptor(
                     entries = arrayOf(
@@ -281,17 +281,17 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
             )
         }
 
-        private val blitPipelineLayout by lazy {
+        private val blitPipelineLayout = deviceCache {
             device.createPipelineLayout(
                 GPUPipelineLayoutDescriptor(
-                    bindGroupLayouts = arrayOf(blitBindGroupLayout),
+                    bindGroupLayouts = arrayOf(blitBindGroupLayout.get()),
                     immediateSize = FRAME_IMMEDIATE_BYTES,
                 )
             )
         }
 
         // Must match [Lut3dTexture.wgsl].
-        private val lutBindGroupLayout by lazy {
+        private val lutBindGroupLayout = deviceCache {
             device.createBindGroupLayout(
                 GPUBindGroupLayoutDescriptor(
                     entries = arrayOf(
@@ -313,10 +313,10 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
             )
         }
 
-        private val blitLutPipelineLayout by lazy {
+        private val blitLutPipelineLayout = deviceCache {
             device.createPipelineLayout(
                 GPUPipelineLayoutDescriptor(
-                    bindGroupLayouts = arrayOf(blitBindGroupLayout, lutBindGroupLayout),
+                    bindGroupLayouts = arrayOf(blitBindGroupLayout.get(), lutBindGroupLayout.get()),
                     immediateSize = FRAME_IMMEDIATE_BYTES,
                 )
             )
@@ -348,7 +348,7 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
                             )
                         )
                     ),
-                    layout = if (lut) blitLutPipelineLayout else blitPipelineLayout,
+                    layout = if (lut) blitLutPipelineLayout.get() else blitPipelineLayout.get(),
                     fragment = GPUFragmentState(
                         module = shaderModule, entryPoint = "fs_main", targets = arrayOf(
                             GPUColorTargetState(
@@ -1479,7 +1479,7 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
         if (lut == null) return
         val group = lutBindGroup ?: device.createBindGroup(
             GPUBindGroupDescriptor(
-                layout = lutBindGroupLayout, entries = arrayOf(
+                layout = lutBindGroupLayout.get(), entries = arrayOf(
                     GPUBindGroupEntry(0, textureView = lut.view!!),
                     GPUBindGroupEntry(1, sampler = lut.sampler),
                 )
@@ -2291,7 +2291,7 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
         pass.setStencilReference(1)
         pass.setBindGroup(
             0,
-            stale.bindGroup ?: gridBindGroup(staleSampler).also { stale.bindGroup = it }
+            stale.bindGroup ?: gridBindGroup(staleSampler.get()).also { stale.bindGroup = it }
         )
         pass.setVertexBuffer(0, instances)
         pass.draw(6, stale.instanceCount)
@@ -2350,10 +2350,10 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
         return scratchBytes
     }
 
-    private fun gridBindGroup(sampler: GPUSampler = blitSampler): GPUBindGroup =
+    private fun gridBindGroup(sampler: GPUSampler = blitSampler.get()): GPUBindGroup =
         device.createBindGroup(
             GPUBindGroupDescriptor(
-                layout = blitBindGroupLayout, entries = arrayOf(
+                layout = blitBindGroupLayout.get(), entries = arrayOf(
                     GPUBindGroupEntry(1, textureView = atlas.view),
                     GPUBindGroupEntry(2, sampler = sampler),
                 )
@@ -2534,7 +2534,7 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
         workerScope.launch {
             try {
                 while (true) {
-                    if (!timestampsSupported) {
+                    if (!timestampsSupported.get()) {
                         try {
                             awaitPumped { device.queue.onSubmittedWorkDone() }
                         } catch (e: CancellationException) {
@@ -2591,7 +2591,7 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
                     // Untaken, a frame's own tile would be timed behind a busy queue.
                     timeNextSubmit = false
                     measurements.joinAll()
-                    if (!timestampsSupported) delay(5.milliseconds)
+                    if (!timestampsSupported.get()) delay(5.milliseconds)
                 }
             } finally {
                 // Drained with it set, the next frame's own tile would take it.

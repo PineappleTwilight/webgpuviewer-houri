@@ -12,8 +12,10 @@ import androidx.webgpu.GPUTextureDescriptor
 import androidx.webgpu.GPUTextureView
 import androidx.webgpu.TextureUsage
 import ca.mpreg.webgpuviewer.renderer.Hdr
+import ca.mpreg.webgpuviewer.renderer.WebGpuDeviceRuntime
 import ca.mpreg.webgpuviewer.renderer.WebGpuRenderer
 import ca.mpreg.webgpuviewer.renderer.destroyAndRelease
+import ca.mpreg.webgpuviewer.renderer.deviceCache
 
 /**
  * The output filter chain: the viewer draws its frame into an offscreen texture, each enabled
@@ -35,13 +37,63 @@ class FullscreenFilterChain {
 
     private val invalidateCallback: () -> Unit = { onInvalidate?.invoke() }
 
+    // KMK --> A filter taken out of the chain still owns GPU objects (its LUT texture, its cached
+    // bind groups), and nothing else will ever clean it: it is no longer in [filters], so
+    // [cleanup] does not reach it. Retire it here and release it on the render thread, which is
+    // the only thread allowed to touch those handles. The generation is recorded because a
+    // device rebuild in between makes the handles retired ones, which must be dropped and never
+    // destroyed (see GenerationCache).
+    private class RetiredFilter(val filter: Filter, val generation: Long)
+
+    private val retiredFilters = ArrayList<RetiredFilter>()
+
+    private val retiredLock = Any()
+
+    /**
+     * Releases filters that left the chain. Render thread only, between frames: a frame still
+     * recording may read what it drew until its command buffer is submitted.
+     */
+    internal fun drainRetiredFilters(currentGeneration: Long = WebGpuDeviceRuntime.deviceGeneration) {
+        val pending = synchronized(retiredLock) {
+            if (retiredFilters.isEmpty()) return
+            retiredFilters.toList().also { retiredFilters.clear() }
+        }
+        val live = filters
+        for (retired in pending) {
+            val filter = retired.filter
+            // Re-added since: it is active again, and cleanup would reset its live state.
+            if (filter in live) continue
+            // From a device that has since been replaced: its memory went with that device.
+            if (retired.generation != currentGeneration) continue
+            filter.cleanup()
+        }
+    }
+    // KMK <--
+
     /** The chain, in the order they run. Assign to change it. */
     @Volatile
     var filters: List<Filter> = emptyList()
         set(value) {
-            field.forEach { it.onUpdate = null }
+            // KMK --> Keep what [field] was, so the removed filters can be retired.
+            val previous = field
+            // KMK <--
+            previous.forEach { it.onUpdate = null }
             value.forEach { it.onUpdate = invalidateCallback }
             field = value
+            // KMK --> Cleaned by the render thread rather than here, which may be any thread.
+            val removed = previous.filter { it !in value }
+            if (removed.isNotEmpty()) {
+                val generation = WebGpuDeviceRuntime.deviceGeneration
+                synchronized(retiredLock) {
+                    removed.forEach { filter ->
+                        // One pending entry per filter: toggling it off and on again must not
+                        // queue two cleanups of the same object.
+                        retiredFilters.removeAll { it.filter === filter }
+                        retiredFilters.add(RetiredFilter(filter, generation))
+                    }
+                }
+            }
+            // KMK <--
             invalidateCallback()
         }
 
@@ -58,6 +110,9 @@ class FullscreenFilterChain {
      * swapchain texture itself when none is. [endFrame] must follow on either path.
      */
     fun beginFrame(surface: GPUTexture): GPUTexture {
+        // KMK --> No pass is recording yet, so a filter dropped since the last frame can go.
+        drainRetiredFilters()
+        // KMK <--
         // First, and nothing before it: with no filters this is the whole of the chain's work
         // per frame, and it should stay a list scan with no allocation and no GPU work at all.
         active.clear()
@@ -174,6 +229,9 @@ class FullscreenFilterChain {
 
     fun cleanup() {
         filters.forEach { it.cleanup() }
+        // KMK --> The ones already out of the chain, whose one cleanup this is.
+        drainRetiredFilters()
+        // KMK <--
         tailBlit.cleanup()
         destroyPool()
     }
@@ -280,7 +338,7 @@ class FullscreenFilterChain {
 
     // Linear, not the default nearest: the only filters that reach this path are the ones that
     // couldn't write the swapchain, which includes any that resampled to a different size.
-    private val blitSampler: GPUSampler by lazy {
+    private val blitSampler = deviceCache {
         device.createSampler(
             GPUSamplerDescriptor(
                 magFilter = FilterMode.Linear,
@@ -301,7 +359,7 @@ class FullscreenFilterChain {
         override val code get() = BLIT_FS
         override fun entries(src: GPUTextureView) = arrayOf(
             GPUBindGroupEntry(0, textureView = src),
-            GPUBindGroupEntry(1, sampler = blitSampler),
+            GPUBindGroupEntry(1, sampler = blitSampler.get()),
         )
     }
 

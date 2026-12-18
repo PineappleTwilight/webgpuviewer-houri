@@ -2270,6 +2270,13 @@ open class ImagePage {
         fadeJob?.cancel()
         fadeJob = null
         fadePending = false
+        // KMK --> A cleaned page must not keep the viewer graph reachable. A page can outlive
+        // its cache entry (a transition's cached slot, a spread reference), and the state is
+        // the whole viewer: tiles, renderer, surface.
+        parent = null
+        scope = null
+        onInvalidate = null
+        // KMK <--
     }
 
     /** Alias for cleanup() */
