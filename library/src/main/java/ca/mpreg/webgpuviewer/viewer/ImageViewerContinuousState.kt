@@ -1077,18 +1077,38 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
             return top
         }
 
+        // KMK --> The page is on screen by construction, so its slot is inside the viewport plus
+        // the prefetch margin. Walking past that only creates - and evicts - pages nobody can see;
+        // the old search went the full 24-page cap forward and then backward, per page, per frame.
+        val margin = tiles.preferredTileSize / safeScale
+        val viewportTop = anchorDocY + scrollYInternal - slideOffset
+        val viewportBottom = viewportTop + bandHeight.toFloat() + margin
+        val topBound = viewportTop - margin
+        // KMK <--
+
         var docTop = anchorDocY
         for (i in 0..MAX_VISIBLE_PAGES) {
+            // KMK --> Bounded by the viewport, not the page cap.
+            if (docTop > viewportBottom) return null
+            // KMK <--
             val candidate = getPage(i) ?: break
             if (candidate === page) return docTop
+            val contentHeight = getPageHeight(candidate)
+            // KMK --> An unsized page is the scroll's hard boundary; nothing past it is on screen.
+            if (i > 0 && contentHeight <= 0f) return null
+            // KMK <--
             // An unsized page adds nothing, as in the render walk.
-            docTop += getPageSlotHeight(candidate)
+            docTop += contentHeight + pageGapPx
         }
         docTop = anchorDocY
         for (i in -1 downTo -MAX_VISIBLE_PAGES) {
             val candidate = getPage(i) ?: return null
-            docTop -= getPageSlotHeight(candidate)
+            val contentHeight = getPageHeight(candidate)
+            docTop -= contentHeight + pageGapPx
             if (candidate === page) return docTop
+            // KMK --> Same bound above the viewport.
+            if (docTop + contentHeight + pageGapPx < topBound) return null
+            // KMK <--
         }
         return null
     }
