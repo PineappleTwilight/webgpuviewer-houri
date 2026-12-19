@@ -852,6 +852,14 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
 
             prevHeight = pageHeight
             y += pageHeight
+            // KMK --> An unsized page after the anchor is the scroll's own hard boundary
+            // (continuousForwardPageAction WAIT_FOR_SIZE): scrollBy cannot advance past it
+            // until it measures. Stepping past a run of them walked the whole 24-page cap on
+            // every frame at a chapter boundary, creating and evicting pages faster than they
+            // could decode (the same pages were decoded 40+ times). The anchor itself may stay
+            // unsized - its neighbours can already be visible below it.
+            if (i > 0 && contentHeight <= 0f) break
+            // KMK <--
             i++
         }
 
