@@ -11,6 +11,7 @@ import androidx.webgpu.GPUTexelCopyTextureInfo
 import androidx.webgpu.GPUTexture
 import androidx.webgpu.GPUTextureDescriptor
 import androidx.webgpu.GPUTextureView
+import androidx.webgpu.GPUTextureViewDescriptor
 import androidx.webgpu.TextureFormat
 import androidx.webgpu.TextureUsage
 import ca.mpreg.webgpuviewer.renderer.Mipmap.Companion.COPY_ALIGNMENT
@@ -53,16 +54,28 @@ class Mipmap(
          * slack of a frame. A whole 2000x3000 page in one call is ~24MB of memcpy on the render
          * thread, which is several frames' worth.
          */
-        private const val UPLOAD_CHUNK_BYTES = 1 shl 20
+        private const val UPLOAD_CHUNK_BYTES = 1 shl 19
+
+        /** As [UPLOAD_CHUNK_BYTES] for [update], which an animation runs while the page moves. */
+        private const val UPDATE_CHUNK_BYTES = 1 shl 18
 
         /**
-         * Render thread time [upload] takes before yielding. A yield per chunk waits out a frame
-         * each, which held a large page's upload to about a chunk per frame.
+         * Share of a display frame [upload] and [update] keep the render thread for before yielding; the rest is for
+         * drawing the frame it held up. A yield per chunk waits out a frame each, which held a large
+         * page's upload to about a chunk per frame.
          */
-        private const val UPLOAD_SLICE_NANOS = 6_000_000L
+        private const val UPLOAD_FRAME_SHARE = 0.25
 
         /** Texel multiple every tile copy is widened to - see [writeSpan]. Two isn't enough. */
         private const val COPY_ALIGNMENT = 4
+
+        /** For a texture of [format] that [srgbView] reads. */
+        private fun viewFormats(format: Int): IntArray =
+            if (WebGpuRenderer.srgbViews && format == TextureFormat.RGBA8Unorm) {
+                intArrayOf(TextureFormat.RGBA8UnormSrgb)
+            } else {
+                intArrayOf()
+            }
 
         /** [writeSpan]'s padded rows: one per uploading thread, grown, never shrunk. */
         private val padScratch = ThreadLocal<ByteBuffer>()
@@ -189,6 +202,7 @@ class Mipmap(
                 usage = TextureUsage.TextureBinding or TextureUsage.CopyDst or
                     TextureUsage.RenderAttachment or TextureUsage.CopySrc,
                 // KMK <--
+                viewFormats = viewFormats(format),
             )
         )
         ErrorScopes.pop(device) { onOutOfMemory() }
@@ -203,6 +217,7 @@ class Mipmap(
         val i = row * tilesCols + column
         val flags = allocated ?: return
         if (!flags[i]) return
+        srgbViews.remove(i)?.close()
         // Destroyed after the queue's work with it completes.
         textureViews[i].close()
         textures[i].destroyAndRelease()
@@ -256,6 +271,7 @@ class Mipmap(
                         usage = TextureUsage.TextureBinding or TextureUsage.CopyDst or
                             TextureUsage.RenderAttachment or TextureUsage.CopySrc,
                         // KMK <--
+                        viewFormats = viewFormats(format),
                     )
                 )
                 textures.add(texture)
@@ -268,10 +284,11 @@ class Mipmap(
                 var sliceStart = System.nanoTime()
                 while (row < tileHeight) {
                     val rows = min(rowsPerChunk, tileHeight - row)
+                    Uploads.reserve(rows * alignedWidth(tileWidth) * bytesPerPixel)
                     writeSpan(texture, pixels, x, tileWidth, x, x + tileWidth, y + row, row, rows)
 
                     row += rows
-                    if (System.nanoTime() - sliceStart >= UPLOAD_SLICE_NANOS) {
+                    if (System.nanoTime() - sliceStart >= WebGpuRenderer.frameNanos * UPLOAD_FRAME_SHARE) {
                         yield()
                         sliceStart = System.nanoTime()
                     }
@@ -306,11 +323,34 @@ class Mipmap(
     private var tiles: MutableList<GPUTexture> = mutableListOf()
     private var tileViews: MutableList<GPUTextureView> = mutableListOf()
 
+    /** By tile, made when first drawn. */
+    private val srgbViews = HashMap<Int, GPUTextureView>()
+
+    /**
+     * Tile [column], [row] read as linear light: decoded before the sampler blends it. Null where the
+     * device or the format has no such view - see [WebGpuRenderer.srgbViews].
+     */
+    fun srgbView(column: Int, row: Int): GPUTextureView? {
+        val i = row * tilesCols + column
+        if (!hasSrgbViews || !isAllocated(column, row)) return null
+        return srgbViews.getOrPut(i) {
+            textures[i].createView(
+                GPUTextureViewDescriptor(
+                    usage = TextureUsage.TextureBinding, format = TextureFormat.RGBA8UnormSrgb
+                )
+            )
+        }
+    }
+
+    // Not a texture handed in, made without [viewFormats].
+    private var hasSrgbViews = viewFormats(format).isNotEmpty()
+
     private var cachedQuad: Quad? = null
 
     constructor(texture: GPUTexture, scale: Float, tilesize: Int) : this(
         texture.width, texture.height, scale, 1, 1, tilesize, texture.format
     ) {
+        hasSrgbViews = false
         textures.add(texture)
         val view = texture.createView()
         textureViews.add(view)
@@ -335,6 +375,7 @@ class Mipmap(
                 usage = TextureUsage.TextureBinding or TextureUsage.CopyDst or TextureUsage.RenderAttachment or
                     TextureUsage.StorageBinding or TextureUsage.CopySrc,
                 // KMK <--
+                viewFormats = viewFormats(format),
             )
         )
 
@@ -376,6 +417,8 @@ class Mipmap(
         val flags = allocated
         textureViews.forEachIndexed { i, view -> if (flags == null || flags[i]) view.close() }
         textureViews.clear()
+        srgbViews.values.forEach { it.close() }
+        srgbViews.clear()
         tileViews.clear()
         textures.forEachIndexed { i, tex -> if (flags == null || flags[i]) tex.destroyAndRelease() }
         textures.clear()
@@ -394,9 +437,10 @@ class Mipmap(
         val top = (rect?.top ?: 0).coerceIn(0, height)
         val right = (rect?.right ?: width).coerceIn(left, width)
         val bottom = (rect?.bottom ?: height).coerceIn(top, height)
-        val rowsPerChunk = (UPLOAD_CHUNK_BYTES / (width * bytesPerPixel)).coerceAtLeast(1)
+        val rowsPerChunk = (UPDATE_CHUNK_BYTES / (width * bytesPerPixel)).coerceAtLeast(1)
         val tileCount = tilesRows * tilesCols
 
+        var sliceStart = System.nanoTime()
         for (r in top / tilesize until ceilDiv(bottom, tilesize)) {
             val tileY = r * tilesize
             val y0 = maxOf(top, tileY)
@@ -407,15 +451,19 @@ class Mipmap(
                 val x1 = minOf(right, tileX + tilesize, width)
                 var y = y0
                 while (y < y1) {
-                    // Cleanup can only land between chunks.
-                    if (textures.size != tileCount) return false
                     val rows = min(rowsPerChunk, y1 - y)
+                    Uploads.reserve(rows * alignedWidth(x1 - x0) * bytesPerPixel)
+                    // Cleanup can land while this waits.
+                    if (textures.size != tileCount) return false
                     writeSpan(
                         textures[r * tilesCols + c], pixels, tileX, min(tilesize, width - tileX),
                         x0, x1, y, y - tileY, rows,
                     )
                     y += rows
-                    yield()
+                    if (System.nanoTime() - sliceStart >= WebGpuRenderer.frameNanos * UPLOAD_FRAME_SHARE) {
+                        yield()
+                        sliceStart = System.nanoTime()
+                    }
                 }
             }
         }

@@ -23,6 +23,7 @@ import ca.mpreg.webgpuviewer.renderer.WebGpuRenderer.Companion.DeviceLostListene
 import ca.mpreg.webgpuviewer.renderer.WebGpuRenderer.Companion.DeviceRebuildListener
 import ca.mpreg.webgpuviewer.renderer.WebGpuRenderer.Companion.DeviceRecoveredListener
 import kotlinx.coroutines.CancellationException
+import java.io.File
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -64,9 +65,9 @@ internal object WebGpuDeviceRuntime {
     val activeBackendName: String
         get() = BackendType.toString(activeBackend)
 
-    /** Every device follows upstream v60: Compatibility mode, with no core-feature upgrade. */
+    /** Compatibility mode; CoreFeaturesAndLimits is requested additionally off PowerVR. */
     val deviceModeSummary: String
-        get() = "compat"
+        get() = if (WebGpuRenderer.srgbViews) "compat+core" else "compat"
 
     @Volatile
     var deviceGeneration = 0L
@@ -175,13 +176,33 @@ internal object WebGpuDeviceRuntime {
         return candidate
     }
 
-    /** Canonical v60 features: TimestampQuery when offered, never CoreFeaturesAndLimits. */
-    private fun requiredFeaturesFor(adapter: GPUAdapter): IntArray =
-        if (adapter.hasFeature(FeatureName.TimestampQuery)) {
-            intArrayOf(FeatureName.TimestampQuery)
-        } else {
-            intArrayOf()
+    /** Imagination's vendor id. */
+    private const val POWERVR_VENDOR = 0x1010
+
+    /**
+     * TimestampQuery when offered, and CoreFeaturesAndLimits off PowerVR so an 8-bit texture can be
+     * read through an sRGB view; see [WebGpuRenderer.srgbViews].
+     */
+    private fun requiredFeaturesFor(adapter: GPUAdapter): IntArray {
+        val info = runCatching { adapter.getInfo() }.getOrNull()
+        return listOfNotNull(
+            FeatureName.TimestampQuery.takeIf { adapter.hasFeature(it) },
+            FeatureName.CoreFeaturesAndLimits.takeIf {
+                info != null && info.vendorID != POWERVR_VENDOR && adapter.hasFeature(it)
+            },
+        ).toIntArray()
+    }
+
+    /** What the system has free and this process uses, as drivers report other failures as out-of-memory too. */
+    private fun memory(): String = try {
+        val free = File("/proc/meminfo").readLines().first { it.startsWith("MemAvailable") }
+        val used = File("/proc/self/status").readLines().filter {
+            it.startsWith("VmSize") || it.startsWith("VmRSS")
         }
+        (used + free).joinToString { it.replace(Regex("\\s+"), " ") }
+    } catch (_: Throwable) {
+        "memory unknown"
+    }
 
     private fun deviceDescriptor() = GPUDeviceDescriptor(
         deviceLostCallback = DeviceLostCallback { lost, reason, message ->
@@ -249,6 +270,7 @@ internal object WebGpuDeviceRuntime {
         WebGpuRenderer.deviceLost = false
         WebGpuRenderer.initError = null
         WebGpuRenderer.maxTextureDimension2D = device.getLimits().maxTextureDimension2D
+        WebGpuRenderer.srgbViews = device.hasFeature(FeatureName.CoreFeaturesAndLimits)
         if (rebuilt) deviceGeneration++
         GpuTrace.mark(
             "device gen=$deviceGeneration mode=$deviceModeSummary " +
@@ -260,7 +282,8 @@ internal object WebGpuDeviceRuntime {
     fun recordLostDevice(reason: Int, message: String, source: String) {
         if (WebGpuRenderer.deviceLost) return
         WebGpuRenderer.deviceLostDetail = " (reason=$reason: $message" +
-            (lastUncapturedError?.let { "; last error: $it" } ?: "") + ")"
+            (lastUncapturedError?.let { "; last error: $it" } ?: "") +
+            "; $adapterDescription; ${memory()})"
         WebGpuRenderer.deviceLost = true
         GpuTrace.mark("LOSS $source reason=$reason")
         Log.e("WebGpuRenderer", "WebGPU device lost from $source reason=$reason: $message")

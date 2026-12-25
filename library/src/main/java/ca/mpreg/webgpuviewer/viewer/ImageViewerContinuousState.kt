@@ -328,6 +328,12 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
 
     override val heldPages: List<ImagePage> get() = onScreenPages - marginPages.toSet()
 
+    override fun neighbours(): List<ImagePage> =
+        listOfNotNull(getPage(-pagesAbove - 1), getPage(pagesBelow + 1))
+
+    // The camera is captured; pages have no position of their own here.
+    override fun holdsPosition(snapshot: Any): Boolean = true
+
     /**
      * Pages the last frame reached below and above the current one. How many the viewport shows
      * depends on the zoom, so a decode window must follow this rather than a fixed count.
@@ -995,6 +1001,7 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
         marginPages = completedWalk.margin
         pagesBelow = completedWalk.below
         pagesAbove = completedWalk.above
+        nextPages = neighbours()
 
         var scrolledThrough = completedWalk.readThrough
         if (scrolledThrough == null) {
@@ -1031,8 +1038,8 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
         // As captureLocked and renderSnapshot have them, term for term.
         val y0 = (-scrollYInternal + slideOffset).toFloat()
         val cameraDocY = anchorDocY - y0 + 0.5f * screenH / s
-        val anchorX = screenW / 2f + s * (offsetX * screenW + WebGpuRenderer.offsetX * screenW)
-        val anchorY = screenH / 2f - s * cameraDocY + s * WebGpuRenderer.offsetY * screenH
+        val anchorX = round(screenW / 2f + s * (offsetX * screenW + WebGpuRenderer.offsetX * screenW))
+        val anchorY = round(screenH / 2f - s * cameraDocY + s * WebGpuRenderer.offsetY * screenH)
 
         PagePlacement(
             // KMK --> Compose origin and scale fit contentWidth, not the surface's full width.
@@ -1258,8 +1265,9 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
         val dstH = texture.height.toFloat()
         // Screen position of document space's origin - must mirror TileRenderer's continuous
         // anchor exactly, or the fast path, tile cache and Render pages disagree on placement.
-        val anchorX = dstW / 2f + s.scale * (s.offsetX * dstW + WebGpuRenderer.offsetX * dstW)
-        val anchorY = dstH / 2f - s.scale * s.cameraDocY + s.scale * WebGpuRenderer.offsetY * dstH
+        // On whole pixels, as it snaps its tiles, or a page without any leaves a line at its neighbour.
+        val anchorX = round(dstW / 2f + s.scale * (s.offsetX * dstW + WebGpuRenderer.offsetX * dstW))
+        val anchorY = round(dstH / 2f - s.scale * s.cameraDocY + s.scale * WebGpuRenderer.offsetY * dstH)
 
         if (hasImagePage) {
             renderPass(encoder, texture, s.backgroundColor) { pass ->
@@ -1349,10 +1357,11 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                                 shiftX + pageScale * (srcOffsetX + sideScale * image.offsetX)
                             // A composed page lands where the window draws it - see [composeLeft].
                             val compose = page is ImagePage.Compose
+                            val origin = image.pageOrigin
                             val targetX = if (compose) {
                                 // KMK --> Match the live window's content-column origin exactly.
-                                composeLeft(anchorX, s.scale, contentWidth) + 0.5f * imageScale * image.width +
-                                    entryShiftX
+                                composeLeft(anchorX, s.scale, contentWidth) +
+                                    imageScale * (origin.x + 0.5f * image.width) + entryShiftX
                                 // KMK <--
                             } else {
                                 // KMK --> Side entry shifts the ordinary page too.
@@ -1365,7 +1374,7 @@ class ImageViewerContinuousState : ImageViewerState(isVertical = true) {
                                     anchorY,
                                     s.scale,
                                     vp.docTop
-                                ) + 0.5f * imageScale * image.height + entryShiftY
+                                ) + imageScale * (origin.y + 0.5f * image.height) + entryShiftY
                                 // KMK <--
                             } else {
                                 // KMK --> The band owns the page center and crop shift.

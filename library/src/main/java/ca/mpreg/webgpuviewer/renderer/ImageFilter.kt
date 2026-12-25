@@ -15,6 +15,8 @@ class FilterOutput(val texture: GPUTexture, val view: GPUTextureView)
  * [ca.mpreg.webgpuviewer.viewer.ImagePage.ImageSingle.filterSeed].
  *
  * An [ImageFilterChain]'s page is the image, at scale 1, with seed 0: its level serves every page.
+ *
+ * [images] are the page's, for a filter's pre-passes.
  */
 class FilterPlacement(
     val originX: Float,
@@ -25,10 +27,12 @@ class FilterPlacement(
     val inputScale: Float,
     val outputSize: Float,
     val seed: Int,
+    val images: List<Image> = emptyList(),
 ) {
     /** For the next filter, whose input is [k] times this one's. */
     fun scaled(k: Float) = if (k == 1f) this else FilterPlacement(
-        originX * k, originY * k, width * k, height * k, pageScale, inputScale * k, outputSize, seed
+        originX * k, originY * k, width * k, height * k, pageScale, inputScale * k, outputSize, seed,
+        images,
     )
 }
 
@@ -57,6 +61,12 @@ abstract class ImageFilter {
     var onUpdate: (() -> Unit)? = null
 
     open fun applies(pageScale: Float): Boolean = true
+
+    /**
+     * What its output depends on in [images] at [pageScale] beyond the pixels each tile reads, or
+     * null for nothing: a page's tiles are re-cut when it changes.
+     */
+    open fun inputsKey(images: List<Image>, pageScale: Float): Any? = null
 
     /** Output pixels per input pixel, at [pageScale]. */
     abstract fun scale(pageScale: Float): Float

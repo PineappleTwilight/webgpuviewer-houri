@@ -750,6 +750,7 @@ internal class ImageFilterChain(private val onChange: () -> Unit) {
             1f,
             (geometry.k * geometry.blockSize).toFloat(),
             0,
+            listOf(image),
         )
         for (f in running) {
             f.encode(encoder, placement)

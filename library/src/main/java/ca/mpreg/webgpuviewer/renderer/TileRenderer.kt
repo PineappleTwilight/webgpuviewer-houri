@@ -87,11 +87,13 @@ import kotlinx.coroutines.SupervisorJob
 // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
 import kotlinx.coroutines.cancel
 // KMK <--
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.ceil
@@ -101,6 +103,9 @@ import kotlin.math.min
 import kotlin.math.round
 import kotlin.math.sqrt
 import kotlin.time.Duration.Companion.milliseconds
+
+/** Never [versionOf] a page: tiles cut with inputs since changed - see [TileRenderer.checkInputs]. */
+private const val INPUTS_CHANGED = Long.MIN_VALUE
 
 /**
  * What a tile's content depends on besides placement: [ImagePage.ImageSingle.contentVersion] and
@@ -168,6 +173,9 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
 
         private const val TILES_PER_BATCH_FALLBACK = 1
         private const val MAX_TILES_PER_BATCH = 8
+
+        /** Longest a batch waits for a frame to run behind while [moving]: two at 60 Hz. */
+        private val MOVING_FRAME_WAIT = 33.milliseconds
 
         /** Image filter blocks one step makes before [blockCostNs] is known. */
         private const val BLOCKS_PER_STEP_FALLBACK = 2
@@ -532,6 +540,19 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
     var batchTargetNs = 0.5e9 / 60
 
     /**
+     * Whether the view moves, so a late frame shows: the worker then cuts half a [batchTargetNs] per frame,
+     * right behind it, instead of batches back to back. Any thread.
+     */
+    @Volatile
+    internal var moving = false
+
+    /** What the worker holds a batch to right now. Sizes are still picked by the full [batchTargetNs]. */
+    private val batchBudgetNs: Double get() = if (moving) batchTargetNs / 2 else batchTargetNs
+
+    /** Signalled as each frame ends, for the worker to run behind. */
+    private val frameEnded = Channel<Unit>(Channel.CONFLATED)
+
+    /**
      * The size grids are cut at from now on, chosen by [reconsiderTileSize] from measured cost.
      * A grid adopts it on its next draw, through the same wipe a scale change goes through, so
      * this never disturbs one mid-gesture.
@@ -851,7 +872,7 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
         return if (cost <= 0.0) {
             BLOCKS_PER_STEP_FALLBACK
         } else {
-            (batchTargetNs / cost).toInt().coerceIn(1, MAX_BLOCKS_PER_STEP)
+            (batchBudgetNs / cost).toInt().coerceIn(1, MAX_BLOCKS_PER_STEP)
         }
     }
 
@@ -1408,7 +1429,14 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
 
         val destroyed get() = page.destroyed
 
+        // The inputs and version tiles were cut with, once asked for - see [checkInputs].
+        var inputsKey: Any? = null
+        var inputsVersion = 0L
+        var inputsCut = false
+
         fun destroyAll(atlas: TileAtlas?) {
+            inputsKey = null
+            inputsCut = false
             tiles.values.forEach { atlas?.release(tileSize, it.atlasOrigin) }
             tiles.clear()
             stale?.destroy(atlas)
@@ -1530,6 +1558,7 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
     /** The frame [newFrame] began is recorded: what it drew may be evicted. Render thread. */
     fun endFrame() {
         recording = false
+        frameEnded.trySend(Unit)
     }
 
     /**
@@ -2140,7 +2169,12 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
             // A changed centerYOffset at fixed scale means a placeholder corrected its guessed
             // height - invalidate the same way a scale change does. A changed preferred size
             // rides the same path: this is the one moment a grid can be re-cut for free.
-            if (st.contentVersion == version) retireTiles(st) else releaseTiles(st)
+            // New inputs leave the old tiles right to show meanwhile; new content doesn't.
+            if (st.contentVersion == version || st.contentVersion == INPUTS_CHANGED) {
+                retireTiles(st)
+            } else {
+                releaseTiles(st)
+            }
             st.pending.clear()
             st.scale = pageScale
             st.tileSize = preferredTileSize
@@ -2534,6 +2568,12 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
         workerScope.launch {
             try {
                 while (true) {
+                    if (moving) {
+                        // A finger held still draws no frames, hence the timeout. Ahead of the wait for
+                        // the queue, or the first tile's time would include that frame's.
+                        frameEnded.tryReceive()
+                        withTimeoutOrNull(MOVING_FRAME_WAIT) { frameEnded.receive() }
+                    }
                     if (!timestampsSupported.get()) {
                         try {
                             awaitPumped { device.queue.onSubmittedWorkDone() }
@@ -2549,7 +2589,7 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
                     var generated = 0
                     var visible = false
                     val measurements = ArrayList<Job>(MAX_TILES_PER_BATCH)
-                    while (generated < MAX_TILES_PER_BATCH && spentNs < batchTargetNs) {
+                    while (generated < MAX_TILES_PER_BATCH && spentNs < batchBudgetNs) {
                         val req = nextRequest() ?: break
                         try {
                             val started = System.nanoTime()
@@ -2821,10 +2861,13 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
                     } finally {
                         pass.endAndRelease()
                     }
+                    val images = ArrayList<Image>(2)
+                    st.page.forEachImage { image, _, _ -> images.add(image) }
+                    checkInputs(st, images)
                     tiles.encode(
                         encoder,
                         st.scale,
-                        filterPlacement(st, sourceScale, originX - halo, originY - halo),
+                        filterPlacement(st, sourceScale, originX - halo, originY - halo, images),
                         if (run != null && mode.detailed) timestamps?.querySet else null
                     )
                 } else {
@@ -3490,7 +3533,7 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
      * pixel; [x]/[y] is the input's first pixel from the grid's anchor.
      */
     private fun filterPlacement(
-        st: PageTiles, sourceScale: Float, x: Float, y: Float
+        st: PageTiles, sourceScale: Float, x: Float, y: Float, images: List<Image> = emptyList(),
     ): FilterPlacement {
         val (left, right) = pageHorizontalExtent(st.page, st.scale)
         val height = st.scale * st.page.height
@@ -3504,7 +3547,23 @@ internal class TileRenderer(private val invalidate: () -> Unit) {
             st.scale / sourceScale,
             st.tileSize.toFloat(),
             st.page.filterSeed,
+            images,
         )
+    }
+
+    /**
+     * Marks [st]'s page stale if what its tile filters' pre-passes depend on in [images] changed
+     * since its tiles were cut, such as one side of a spread loading later.
+     */
+    private fun checkInputs(st: PageTiles, images: List<Image>) {
+        val key = tilesFilters.inputsKey(st.scale, images)
+        val version = st.contentVersion
+        if (st.inputsCut && st.inputsVersion == version && st.inputsKey != key) {
+            st.contentVersion = INPUTS_CHANGED
+        }
+        st.inputsKey = key
+        st.inputsVersion = version
+        st.inputsCut = true
     }
 
     /** What the budgeted tiles come to - the area every tile size is held to, whatever its own. */

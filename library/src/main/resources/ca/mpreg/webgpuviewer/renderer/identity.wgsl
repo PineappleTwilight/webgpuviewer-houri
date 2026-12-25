@@ -60,6 +60,24 @@
 // scales them itself. As an image filter, the page is the image, page_scale is 1, output_size is
 // the block as kept in the image's level, and page_seed is 0, as that serves every page.
 //
+// Also not in mpv: pre-passes, which run before the others, once per image (for a tile filter,
+// a spread's pair together), in file order, and come first in the file:
+//   //!REDUCE          over every tile of the image, one dispatch each: HOOKED is the tile,
+//                      HookInfo where it is. Check pixels against hook.page_size, not
+//                      textureDimensions: a tile's texture can be wider than its real pixels.
+//                      Its block must be powers of two, to divide a tile
+//   //!ONCE            once, with no texture: before the reduces to set starting values, after
+//                      them to finish
+//   //!STORE name n    a buffer of n bytes (a multiple of 4; 1 MB in all), zeroed first
+//   //!GROUPS x y      a //!ONCE pass's workgroups, 1 1 by default
+// A pass binds a store by its name, as the variable's: var<storage, read_write> to write it, as
+// the pass that stores it must; var<storage, read> or var<uniform> (at most 16 KB) to read it,
+// all ordinary passes may; at most 4 var<storage> a pass. Pre-passes see the image as decoded and can't write a texture. They
+// run only when a pass that runs reads a store; again when the image or a param they use
+// changes. Filters whose pre-passes and stores are the same, text and param values,
+// share their results. float_to_ordered and ordered_to_float, added to every pass, map finite
+// floats to u32s of the same order, for atomicMin and atomicMax; no filter may define its own.
+//
 // A network has no resolve of its own: the tile chain resizes its output.
 //
 // A `sampler` binding gets a linear clamp sampler. Textures are reused once their last reader

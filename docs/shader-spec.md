@@ -86,6 +86,7 @@ Every binding is in `@group(0)`, each with its own index. The names below are ex
 | `var input_tex: texture_2d<f32>;` | One per `//!BIND`, in its order. |
 | `var output_tex: texture_storage_2d<rgba16float, write>;` | Exactly one, write-only; `rgba16float` or `rgba8unorm`. The pass's output takes this format. |
 | `var linear_sampler: sampler;` | Optional: bilinear, clamped to the edge. |
+| `var<uniform> name: T;` / `var<storage, read> name: T;` | Optional: a [pre-pass](#pre-passes)'s store, by its name. |
 
 The entry point is
 
@@ -134,6 +135,70 @@ Which names each takes:
 | `//!WIDTH` / `//!HEIGHT` | `NAME.w` and `NAME.h` of `HOOKED`, `OUTPUT` or an earlier pass's `//!SAVE`. No params. |
 | `//!WHEN` | `HOOKED.w`, `HOOKED.h`, `OUTPUT.w` and `OUTPUT.h` only. |
 | `//!HALO` | Params only. |
+
+### Pre-passes
+
+Passes that run before the others, once per image, to work something out about the whole image:
+min and max, a histogram, percentiles, peaks. What they `//!STORE` every later pass can read.
+
+```wgsl
+//!DESC count
+//!REDUCE
+//!BIND HOOKED
+//!STORE hist 1024
+@group(0) @binding(0) var input_tex: texture_2d<f32>;
+@group(0) @binding(1) var<storage, read_write> hist: array<atomic<u32>, 256>;
+...
+
+//!DESC levels
+//!ONCE
+//!STORE levels 16
+@group(0) @binding(0) var<storage, read> hist: array<u32, 256>;
+@group(0) @binding(1) var<storage, read_write> levels: vec4<f32>;
+...
+
+//!DESC apply
+//!BIND HOOKED
+@group(0) @binding(1) var<uniform> levels: vec4<f32>;
+...
+```
+
+| Directive | Meaning |
+|---|---|
+| `//!REDUCE` | Runs over every tile of the image, one dispatch each: `HOOKED` is the tile, `hook.origin` where it is in the image. A spread's two images go into the same results. |
+| `//!ONCE` | Runs once, with no texture: to set starting values before the reduces, or to finish after them (percentiles, peaks, a sum over a count). |
+| `//!STORE name bytes` | Names a buffer of that many bytes (a multiple of 4), zeroed before the first pre-pass. At most 1 MB in all. |
+| `//!GROUPS x y` | A `//!ONCE` pass's workgroups; 1 1 by default. |
+
+- **Order:** pre-passes come before every other pass in the file, and run in file order, all of
+  them before any other pass.
+- **Binding a store:** by its name, as the variable's: `var<storage, read_write>` to write it
+  (the pass that stores it must), `var<storage, read>` or `var<uniform>` to read it. Ordinary
+  passes only read. A store read as a uniform is at most 16 KB, and a pass binds at most 4 as
+  `var<storage>`: the most every device allows.
+- **A reduce's bounds:** check pixels against `hook.page_size`, not `textureDimensions`: a
+  tile's texture can be a few texels wider than its real pixels. Its block, `//!COMPUTE`'s or
+  `@workgroup_size`'s, must be powers of two, so it divides a tile.
+- **What they see:** the image as decoded, before any filter, whatever runs before this filter:
+  stored values, sRGB-encoded, extended sRGB in an HDR image. A pre-pass can't write a texture,
+  or `//!SAVE`, `//!WIDTH`, `//!HEIGHT`, `//!WHEN` or `//!HALO`.
+- **Nothing to measure:** over a page with no image of its own, a `//!REDUCE` runs on no tile,
+  and the stores keep what the `//!ONCE` passes put there: treat a zero count as nothing measured.
+- **When:** only when a pass that runs reads a store, once per image, again when the image's
+  contents or a param a pre-pass uses change. A tile filter on a two-page spread gets both
+  images' together; an image filter, each image's own. A GPU error in one fails
+  the filter.
+- **Shared:** filters whose pre-passes are the same, character for character, with the same
+  stores and the same values for the params they use, run them once per image between them. Each
+  file still works alone; copy the pre-passes into each filter that wants them.
+- **Floats with atomics:** atomics are `u32` and `i32` only. `float_to_ordered(f32) -> u32` and
+  `ordered_to_float(u32) -> f32`, added to every pass, map every finite float to an integer of the
+  same order, so `atomicMin` and `atomicMax` work on floats. Start a minimum at `0xffffffffu`
+  from a `//!ONCE` pass first. A filter may not define functions of those names.
+- **Examples:** [image_stats.wgsl](examples/image_stats.wgsl), per channel min, max and average
+  to paste into a filter; [auto_levels.wgsl](examples/auto_levels.wgsl), min and max in one
+  short reduce pass; and
+  [percentile_levels.wgsl](examples/percentile_levels.wgsl), from a histogram.
 
 ### HookInfo
 

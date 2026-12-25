@@ -49,6 +49,14 @@ class WebGpuRenderer {
             internal set
             // KMK <--
 
+        /**
+         * Whether an 8-bit texture can be read through an sRGB view, so the sampler blends in linear light.
+         * Not in Compatibility mode, which is all some devices have, nor on PowerVR, whose driver may lose
+         * the device over textures made for it, as it does over some copies - see [Mipmap].
+         */
+        internal var srgbViews = false
+            internal set
+
         /** What every draw's immediates fit in; several use all of it. */
         // KMK --> Reviewed Hyoukan v60 renderer overlay; see FEATURE_LEDGER.md.
         internal val mutex = Mutex()
@@ -116,6 +124,10 @@ class WebGpuRenderer {
         val dispatcher = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "WebGPU-Render-Thread")
         }.asCoroutineDispatcher()
+
+        /** The display's shortest frame, which work sharing the render thread is cut to fit. Set by the viewers. */
+        @Volatile
+        internal var frameNanos = 1e9 / 60
 
         // Frame time profiling
         var profilingEnabled = false
@@ -492,6 +504,7 @@ class WebGpuRenderer {
                 }
                 throw e
             }
+            timestamp = NativeWindow.TIMESTAMP_AUTO
             this@WebGpuRenderer.surface = created
             // KMK --> Surface diagnostics and pipeline prewarm happen after successful configure.
             frameDiagnostics.onSurfaceCreated()
@@ -509,7 +522,14 @@ class WebGpuRenderer {
         onRenderThread(initSurface)
     }
 
-    suspend fun render(fn: suspend (GPUCommandEncoder, GPUTexture) -> Unit): FrameResult {
+    /** What the window's buffers are stamped with; see [NativeWindow.setTimestamp]. */
+    private var timestamp = NativeWindow.TIMESTAMP_AUTO
+
+    /** Draws a frame with [fn], to show at [showAtNanos] ([System.nanoTime]), or once ready by default. */
+    suspend fun render(
+        showAtNanos: Long = NativeWindow.TIMESTAMP_AUTO,
+        fn: suspend (GPUCommandEncoder, GPUTexture) -> Unit,
+    ): FrameResult {
         if (!isAvailable) return FrameResult.Unavailable
         val startTime = if (profilingEnabled) System.nanoTime() else 0L
 
@@ -628,6 +648,9 @@ class WebGpuRenderer {
                 // KMK --> A synchronous loss callback or validation error makes this a failed frame.
                 frameDiagnostics.afterSubmit(errorsBefore)?.let { result -> return result }
                 // KMK <--
+                if (timestamp != showAtNanos && NativeWindow.setTimestamp(window, showAtNanos)) {
+                    timestamp = showAtNanos
+                }
                 surface.present()
                 // KMK --> Count only a frame that actually reached present, then resolve the probe.
                 frameDiagnostics.notePresented()

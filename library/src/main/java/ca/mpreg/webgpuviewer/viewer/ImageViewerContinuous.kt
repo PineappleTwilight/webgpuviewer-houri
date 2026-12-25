@@ -35,8 +35,11 @@ import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.util.fastCoerceIn
+import ca.mpreg.webgpuviewer.closeTo
 import ca.mpreg.webgpuviewer.NormalMotionDurationScale
 import ca.mpreg.webgpuviewer.RequestMaxRefreshRate
+import ca.mpreg.webgpuviewer.maxRefreshRate
+import ca.mpreg.webgpuviewer.renderer.WebGpuRenderer
 import ca.mpreg.webgpuviewer.waitForCleanUp
 import ca.mpreg.webgpuviewer.waitForDown
 import kotlinx.coroutines.delay
@@ -46,6 +49,8 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.time.Duration.Companion.milliseconds
+
+private const val HOME_SNAP_RANGE = 0.1f
 
 @Composable
 fun ImageViewerContinuous(
@@ -84,11 +89,15 @@ fun ImageViewerContinuous(
              * horizontal offset is centred, [originY] from its top, since the camera is. False
              * if the scale was already fine. Position interpolates on 1/scale so the anchor
              * holds.
+             * A scale near home goes to home.
              */
             fun snapScaleIntoBounds(originX: Float, originY: Float): Boolean {
                 val startScale = state.scale
-                val targetScale = startScale.fastCoerceIn(state.minScale, state.maxScale)
-                if (targetScale == startScale) return false
+                val home = state.homeScale
+                val nearHome = startScale.closeTo(home, home * HOME_SNAP_RANGE)
+                val targetScale = (if (nearHome) home else startScale)
+                    .fastCoerceIn(state.minScale, state.maxScale)
+                if (startScale.closeTo(targetScale)) return false
 
                 val diffEnd = 1f / targetScale - 1f / startScale
                 val startOffsetX = state.offsetX
@@ -340,6 +349,7 @@ fun ImageViewerContinuous(
                                     state.isScaleAnimating = false
                                     state.invalidate()
                                 }
+                                snapScaleIntoBounds(px, py)
                             }
                         } else if (!snapScaleIntoBounds(px, py)) {
                             // Only the pan overshot.
@@ -543,11 +553,15 @@ fun ImageViewerContinuous(
                 // Before init: the panel's HDR support gates the decode path, which can reach
                 // an image before the first frame.
                 attachHdrDisplay(view)
-                view.display?.refreshRate?.takeIf { it > 0f }?.let {
+                view.display?.maxRefreshRate()?.let {
+                    WebGpuRenderer.frameNanos = 1e9 / it
                     state.tiles.batchTargetNs = 0.5e9 / it
                 }
                 state.init(scope, surface, width, height)
                 surface.onChanged { w, h -> state.resize(w, h) }
+                // Within the callback, which the window outlives: by the time the finally below runs it is
+                // gone, and drawing one more frame to it loses the device.
+                surface.onDestroyed { state.cleanup() }
                 // After init, so Hdr.resolve has run and the surface's capability is known.
                 attachHdrSurface(view)
                 state.invalidate()

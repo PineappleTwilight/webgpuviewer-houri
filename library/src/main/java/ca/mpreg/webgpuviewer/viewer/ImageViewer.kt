@@ -40,8 +40,10 @@ import androidx.window.layout.WindowInfoTracker
 import ca.mpreg.webgpuviewer.NormalMotionDurationScale
 import ca.mpreg.webgpuviewer.RequestMaxRefreshRate
 import ca.mpreg.webgpuviewer.findActivity
+import ca.mpreg.webgpuviewer.maxRefreshRate
 import ca.mpreg.webgpuviewer.orZero
 import ca.mpreg.webgpuviewer.renderer.Hdr
+import ca.mpreg.webgpuviewer.renderer.WebGpuRenderer
 import ca.mpreg.webgpuviewer.waitForCleanUp
 import ca.mpreg.webgpuviewer.waitForDown
 import kotlinx.coroutines.CancellationException
@@ -586,11 +588,15 @@ fun ImageViewer(
                 // Before init: whether the panel does HDR at all gates the decode path, which can
                 // reach an image before the first frame is drawn.
                 attachHdrDisplay(view)
-                view.display?.refreshRate?.takeIf { it > 0f }?.let {
+                view.display?.maxRefreshRate()?.let {
+                    WebGpuRenderer.frameNanos = 1e9 / it
                     state.tiles.batchTargetNs = 0.5e9 / it
                 }
                 state.init(scope, surface, width, height)
                 surface.onChanged { w, h -> state.resize(w, h) }
+                // Within the callback, which the window outlives: by the time the finally below runs it is
+                // gone, and drawing one more frame to it loses the device.
+                surface.onDestroyed { state.cleanup() }
                 // After init, so Hdr.resolve has run and the surface's capability is known too.
                 attachHdrSurface(view)
                 state.invalidate()
